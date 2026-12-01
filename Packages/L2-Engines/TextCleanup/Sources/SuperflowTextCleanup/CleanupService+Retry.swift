@@ -14,8 +14,7 @@ extension CleanupService {
         var failure: String?
     }
 
-    /// One model request and its guard checks. Failures are returned as data so
-    /// `cleanChunk` can split-and-retry without losing the timing/metric fields.
+    /// One model request and its guard checks; preserve failure and timing fields.
     private func attempt(_ plan: ChunkPlan, styling: String, structure: String,
                          protected: Protected, context: TextContext) async -> Attempt {
         if plan.tokens > config.hardTokenCap {
@@ -34,7 +33,7 @@ extension CleanupService {
         let measuredTokens: Int
         if plan.tokens > 0 { measuredTokens = plan.tokens }
         else { measuredTokens = await cleaner.countTokens(plan.text) }
-        let cap = min(config.maxNewTokens, Int(1.3 * Double(measuredTokens)) + 32)
+        let cap = min(800, config.maxNewTokens, Int(1.3 * Double(measuredTokens)) + 32)
         do {
             try Task.checkCancellation()
             let baseStructure = CleanupStructureDetector.structure(for: plan.text, configured: structure)
@@ -100,10 +99,8 @@ extension CleanupService {
         }
     }
 
-    /// Cleans a plan. On a guard failure, split the failing plan at sentence
-    /// boundaries, retry each leaf one level deeper (up to `config.retryDepth`),
-    /// keep the successful leaves and fall back ONLY the leaf that still fails.
-    func cleanChunk(_ plan: ChunkPlan, depth: Int = 0, styling: String, structure: String,
+    /// One attempt per planned span. A failure never fans out into model retries.
+    func cleanChunk(_ plan: ChunkPlan, styling: String, structure: String,
                     protected: Protected, context: TextContext) async -> ChunkOutcome {
         let single = await attempt(plan, styling: styling, structure: structure,
                                    protected: protected, context: context)
@@ -113,51 +110,11 @@ extension CleanupService {
                                 latencyMs: single.latencyMs, attempts: 1,
                                 prefillMs: single.prefillMs, generationMs: single.generationMs)
         }
-        // Retry on a real split only. `ownedText` excludes the planner's seam
-        // overlap, so re-splitting never re-introduces duplicated seam context.
-        let source = plan.ownedText.isEmpty ? plan.text : plan.ownedText
-        if depth < config.retryDepth, let leaves = Self.sentenceLeaves(source) {
-            var combined = ""
-            var tokensIn = 0, tokensOut = 0, latency = 0, attempts = 0
-            var allCleaned = true
-            var firstFailure: String?
-            var prefill: Int?, generation: Int?
-            for (offset, leaf) in leaves.enumerated() {
-                let sub = ChunkPlan(index: offset, text: leaf, tokens: await cleaner.countTokens(leaf))
-                let child = await cleanChunk(sub, depth: depth + 1, styling: styling,
-                                             structure: structure, protected: protected, context: context)
-                if !combined.isEmpty && !child.text.isEmpty { combined += " " }
-                combined += child.text
-                tokensIn += child.tokensIn
-                tokensOut += child.tokensOut
-                latency += child.latencyMs
-                attempts += child.attempts
-                if child.state == .fallback {
-                    allCleaned = false
-                    if firstFailure == nil { firstFailure = child.reason }
-                }
-                if prefill == nil { prefill = child.prefillMs }
-                if generation == nil { generation = child.generationMs }
-            }
-            return ChunkOutcome(index: plan.index, text: combined, state: allCleaned ? .cleaned : .fallback,
-                                tokensIn: tokensIn, tokensOut: tokensOut, latencyMs: latency,
-                                attempts: attempts, reason: firstFailure,
-                                prefillMs: prefill, generationMs: generation)
-        }
-        // Depth exhausted (or unsplittable): the original text is preserved.
-        return ChunkOutcome(index: plan.index, text: plan.text, state: .fallback,
+        // Never re-run a failed owned span. Preserve raw text and the rejection reason.
+        return ChunkOutcome(index: plan.index, text: plan.ownedText, state: .fallback,
                             tokensIn: single.tokensIn, tokensOut: single.tokensOut,
                             latencyMs: single.latencyMs, attempts: 1, reason: single.failure,
                             prefillMs: single.prefillMs, generationMs: single.generationMs)
-    }
-
-    private static func sentenceLeaves(_ text: String) -> [String]? {
-        let split = SentenceSplitter.split(text)
-        var leaves = split.complete.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let tail = split.remainder.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty { leaves.append(tail) }
-        let useful = leaves.filter { !$0.isEmpty }
-        return useful.count >= 2 ? useful : nil
     }
 
     private static func millis(from start: ContinuousClock.Instant) -> Int {

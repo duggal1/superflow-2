@@ -41,52 +41,44 @@ struct IslandPixelMeter: View {
     }
 }
 
-/// The Island's meeting meter: the same samples as a scrolling barcode, 24
-/// columns of 2 pt cells on a 3 pt pitch.
-///
-/// The live column slides in from the right edge between samples, snapped to
-/// whole device pixels, so the strip glides at the display rate while the cells
-/// stay crisp. A meeting is a duration, so it reads left to right like a tape
-/// instead of radiating from the notch.
+/// Meeting-only waveform: direct native port of the landing PixelWave.
 struct IslandPixelBarcode: View {
     let meter: IslandMeterModel
-    var columns = 24
-
     @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var origin = Date()
 
     var body: some View {
-        let cols = columns
         let grid = IslandPixelGrid(scale: scale)
-        TimelineView(.animation) { timeline in
-            let _ = meter.advance(timeline.date.timeIntervalSinceReferenceDate)
-            let live = meter.shown
-            let trail = meter.trail
-            let phase = meter.phase
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
+            let clock = reduceMotion ? 0 : max(0, timeline.date.timeIntervalSince(origin))
             Canvas { context, _ in
-                let mid = 2
-                for sample in 0...cols {
-                    let age = cols - 1 - sample
-                    let value: Float = sample == cols
-                        ? live
-                        : trail[min(age, trail.count - 1)]
-                    let x = (CGFloat(sample) - phase) * 3
-                    let half = islandHalf(value, max: 2)
-                    guard half > 0 else {
-                        cell(&context, grid, x, mid, age > 15 ? Ramp.blue[1] : Ramp.blue[2])
-                        continue
-                    }
-                    let tone: Color = sample == cols ? Tok.text
-                        : age < 3 ? Ramp.blue[4]
-                        : age < 14 ? Ramp.blue[3]
-                        : Ramp.blue[2]
-                    for row in (mid - half)...(mid + half) {
-                        cell(&context, grid, x, row, tone)
+                for column in 0..<29 {
+                    let half = MeetingWaveShape.half(Double(column) / 28, clock: clock, phase: 0, maximum: 4)
+                    for offset in -half...half {
+                        let tone = half == 0 ? MeetingWaveShape.quiet
+                            : abs(offset) == half ? MeetingWaveShape.tip : MeetingWaveShape.core
+                        cell(&context, grid, CGFloat(column) * 3, 4 + offset, tone)
                     }
                 }
             }
         }
-        .frame(width: grid.length(CGFloat(cols) * 3 - 1), height: grid.length(14))
+        .frame(width: grid.length(86), height: grid.length(26))
         .accessibilityHidden(true)
+    }
+}
+
+enum MeetingWaveShape {
+    static let quiet = Color(red: 49.0 / 255, green: 85.0 / 255, blue: 143.0 / 255)
+    static let core = Color(red: 37.0 / 255, green: 99.0 / 255, blue: 235.0 / 255)
+    static let tip = Color(red: 147.0 / 255, green: 197.0 / 255, blue: 253.0 / 255)
+
+    static func half(_ u: Double, clock: Double, phase: Double, maximum: Int) -> Int {
+        let x = min(1, max(0, u))
+        let taper = pow(max(0, sin(.pi * x)), 0.75)
+        let packet = 0.22 + 0.78 * pow(abs(sin(x * 7.8 - clock * 2.2 + phase * 0.2)), 1.8)
+        let detail = 0.74 + 0.26 * cos(x * 44 - clock * 7)
+        return max(0, min(maximum, Int((Double(maximum) * taper * packet * detail).rounded())))
     }
 }
 

@@ -95,6 +95,8 @@ public actor CleanupService {
         var bounded = config
         bounded.hardTokenCap = min(CleanupConfig.maximumInputTokens, max(1, config.hardTokenCap))
         bounded.workers = min(10, max(1, config.workers))
+        bounded.maxNewTokens = min(800, max(1, config.maxNewTokens))
+        bounded.overlapPercent = 0 // Each raw span is submitted once; no repeated seam input.
         self.config = bounded
         self.structureMapping = structureMapping
     }
