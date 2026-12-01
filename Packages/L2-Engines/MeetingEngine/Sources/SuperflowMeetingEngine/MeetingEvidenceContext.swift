@@ -6,6 +6,8 @@ public enum MeetingEvidenceContext {
     private static func rows(_ document: MeetingDocument) -> [(id: Int, text: String)] {
         document.turns.map { turn in
             let body = turn.isGap ? "[audio/transcript gap]" : turn.text
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
             return (turn.index, "[T\(turn.index)] [\(turn.timestampLabel)] \(turn.speakerName): \(body)")
         }
     }

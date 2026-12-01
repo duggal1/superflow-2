@@ -68,6 +68,23 @@ final class ChunkedCleanupTests: XCTestCase {
         XCTAssertEqual(count, 1, "short dictation must not pay chunk overhead")
     }
 
+    func testPreplannedSpanUsesExactlyOneNativeCompletion() async throws {
+        let runtime = ParallelRuntime()
+        let cleaner = LlamaCleaner(modelProvider: RecordingProvider(), runtime: runtime)
+        let input = (1...131).map { "w\($0)" }.joined(separator: " ")
+        _ = try await cleaner.clean(input, options: CleanOptions(deadlineMs: 5_000,
+            maxNewTokens: 800, preplanned: true))
+        let count = await runtime.prompts.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testProductionSanitizerPreservesMarkdownAndQuotedText() {
+        let fenced = "```swift\nlet x = 1\n```"
+        XCTAssertEqual(LlamaPrompt.sanitizePreservingLayout(fenced), fenced)
+        let quoted = "\"Keep this exact quote.\""
+        XCTAssertEqual(LlamaPrompt.sanitizePreservingLayout(quoted), quoted)
+    }
+
     func testLongInputFansOutAndKeepsOrder() async throws {
         let runtime = ParallelRuntime()
         let cleaner = LlamaCleaner(modelProvider: RecordingProvider(), runtime: runtime,

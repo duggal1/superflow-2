@@ -9,6 +9,7 @@ public final class MeetingIntelligence: ObservableObject {
 
     @Published public private(set) var phase: Phase = .idle
     @Published public private(set) var answer = ""
+    @Published public private(set) var evidenceWarning: String?
     @Published public var effort: ReasoningEffort = .low
     @Published public var mode: MeetingMode = .normal
     @Published public var screenAware = true
@@ -19,6 +20,7 @@ public final class MeetingIntelligence: ObservableObject {
         let system: String
         let user: String
         var effort: ReasoningEffort
+        var sourceIDs: Set<Int>? = nil
     }
 
     /// The memory-only transcript the Island bridge feeds before asking.
@@ -60,6 +62,7 @@ public final class MeetingIntelligence: ObservableObject {
         phase = .thinking
         let current = generation
         let level = effort
+        let validIDs = Self.sourceIDs(in: chunks.joined(separator: "\n"), atLineStart: true)
         job = Task {
             do {
                 var extracts: [String] = []
@@ -78,14 +81,17 @@ public final class MeetingIntelligence: ObservableObject {
                             case .thinking: break
                             }
                         }
-                        guard complete, !text.isEmpty else { throw ReflectionError.incomplete }
+                        let excerptIDs = Self.sourceIDs(in: chunk, atLineStart: true)
+                        guard complete, !text.isEmpty,
+                              Self.sourceIDs(in: text).isSubset(of: excerptIDs) else { throw ReflectionError.incomplete }
                         extracts.append(text)
                     }
                 }
                 guard generation == current, !Task.isCancelled else { return }
                 let material = chunks.count == 1 ? chunks[0] : extracts.joined(separator: "\n\n")
                 let task = "Write meeting notes. Use Markdown sections for decisions, action items, open questions and risks. For each item include source [Tn], an explicit owner and due date only if stated, otherwise unknown. Distinguish proposals from decisions. Do not invent missing information.\n\n"
-                let request = Request(system: Self.evidenceSystem, user: task + material, effort: level)
+                let request = Request(system: Self.evidenceSystem, user: task + material,
+                                      effort: level, sourceIDs: validIDs)
                 last = request
                 await consume(request, generation: current)
             } catch {
@@ -100,7 +106,17 @@ public final class MeetingIntelligence: ObservableObject {
         lastTask = nil
         run(Request(system: Self.evidenceSystem,
                     user: "Answer the question using the evidence below. Cite [Tn] for meeting claims; say when the evidence is insufficient.\nQuestion: " + question + "\n\n" + evidence,
-                    effort: effort))
+                    effort: effort, sourceIDs: Self.sourceIDs(in: evidence, atLineStart: true)))
+    }
+
+    private static func sourceIDs(in text: String, atLineStart: Bool = false) -> Set<Int> {
+        let pattern = atLineStart ? #"(?m)^\[T(\d+)\]"# : #"\[T(\d+)\]"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        return Set(matches.compactMap { match in
+            guard let range = Range(match.range(at: 1), in: text) else { return nil }
+            return Int(text[range])
+        })
     }
 
     private static let evidenceSystem = """
@@ -185,7 +201,9 @@ public final class MeetingIntelligence: ObservableObject {
     private func consume(_ request: Request, generation current: Int) async {
         do {
             var finished = false
-            for try await event in client.stream(system: request.system, user: request.user, effort: request.effort) {
+            for try await event in client.stream(system: request.system, user: request.user, effort: request.effort,
+                temperature: request.sourceIDs == nil ? 0.7 : 0,
+                maxCompletionTokens: request.sourceIDs == nil ? nil : max(3_000, request.effort.maxCompletionTokens)) {
                 guard generation == current, !Task.isCancelled else { return }
                 switch event {
                 case .thinking: break
@@ -196,7 +214,14 @@ public final class MeetingIntelligence: ObservableObject {
                     finished = true
                     switch reason {
                     case "length": phase = .truncated
-                    case "stop": phase = answer.isEmpty ? .failed("No answer was returned. Try again.") : .done
+                    case "stop":
+                        if let allowed = request.sourceIDs {
+                            let cited = Self.sourceIDs(in: answer)
+                            if cited.isEmpty || !cited.isSubset(of: allowed) {
+                                evidenceWarning = "Source references are missing or invalid. Check this answer against the transcript."
+                            }
+                        }
+                        phase = answer.isEmpty ? .failed("No answer was returned. Try again.") : .done
                     case "content_filter": phase = .failed("The response was filtered. Try another question.")
                     default: phase = .failed("The response could not be completed. Try again.")
                     }
@@ -210,6 +235,7 @@ public final class MeetingIntelligence: ObservableObject {
     }
 
     private func invalidate() {
+        evidenceWarning = nil
         generation += 1
         job?.cancel()
         job = nil

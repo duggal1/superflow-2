@@ -107,6 +107,14 @@ public struct LlamaPrompt: Sendable {
         return text
     }
 
+    static func sanitizePreservingLayout(_ output: String) -> String {
+        var text = output
+        for token in ["<|im_start|>assistant", "<|im_end|>", "<|endoftext|>"] {
+            text = text.replacingOccurrences(of: token, with: "")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Kept for diagnostics and test fixtures. Production chunk planning uses the model tokenizer.
     public static func estimateTokens(_ text: String) -> Int {
         guard !text.isEmpty else { return 0 }
@@ -224,6 +232,7 @@ public actor LlamaCleaner: DeadlineManagedTextCleaner, PreparingTextCleaner {
     }
 
     public func ensureReady() async throws {
+        if let preparation { try await preparation.task.value }
         if !ready { try await prepare(compute: loadedCompute ?? .gpu) }
     }
 
@@ -238,7 +247,7 @@ public actor LlamaCleaner: DeadlineManagedTextCleaner, PreparingTextCleaner {
     }
 
     public func clean(_ text: String, options: CleanOptions) async throws -> CleanResult {
-        if !ready { try await prepare() }
+        try await ensureReady()
         let started = DispatchTime.now().uptimeNanoseconds
         let wordCount = text.split(whereSeparator: \.isWhitespace).count
         guard !options.preplanned, wordCount > Self.chunkWordThreshold else {
@@ -301,7 +310,11 @@ public actor LlamaCleaner: DeadlineManagedTextCleaner, PreparingTextCleaner {
         let outputCap = Self.outputTokenCap(inputTokens: inputTokens, configured: options.preplanned ? min(800, options.maxNewTokens) : options.maxNewTokens)
         let output = try await runtime.completion(prompt: prompt, maxTokens: outputCap,
                                                   deadlineMs: options.deadlineMs)
-        let cleaned = LlamaPrompt.sanitize(output.text)
+        // A transcript may intentionally be a code block or a quoted passage.
+        // The trained S1 template needs no generic wrapper-stripping heuristics.
+        let cleaned = options.preplanned
+            ? LlamaPrompt.sanitizePreservingLayout(output.text)
+            : LlamaPrompt.sanitize(output.text)
         let elapsed = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
         let tokensOut: Int
         if let generated = output.generatedTokens { tokensOut = generated }

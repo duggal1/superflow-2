@@ -179,6 +179,9 @@ private struct IntelligenceWorkspaceAnswer: View {
             case .failed(let message):
                 Text(message).appType(.body).foregroundStyle(Tok.text2)
             }
+            if let warning = assistant.evidenceWarning {
+                Text(warning).appType(.caption).foregroundStyle(Tok.text2)
+            }
             HStack {
                 switch assistant.phase {
                 case .thinking, .streaming:
