@@ -21,8 +21,12 @@ public actor XPCInferenceHelperRuntime: LlamaRuntime {
     }
 
     public func load(modelURL: URL, compute: ModelCompute) async throws {
-        if let loading { try await loading.task.value }
+        if let loading {
+            try await loading.task.value
+            if self.loading?.id == loading.id { self.loading = nil }
+        }
         if self.modelURL == modelURL, self.compute == compute, ready { return }
+        ready = false
         self.modelURL = modelURL
         self.compute = compute
         try await ensureLoaded()

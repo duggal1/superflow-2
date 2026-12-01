@@ -3,6 +3,14 @@ import SuperflowKernel
 import SuperflowPorts
 import SuperflowTextPipeline
 
+/// Pending work retains the span identity and its settings, not another copy of the transcript.
+struct MeetingCleanupJob: Sendable {
+    let index: Int
+    let session: SessionID
+    let context: TextContext
+    let pipeline: TextPipeline
+}
+
 extension MeetingEngine {
     func persist(_ raw: RawSegment, source: AudioSourceKind, session: SessionID) async {
         guard state == .warming || state == .recording || state == .finalizing else { return }
@@ -25,7 +33,11 @@ extension MeetingEngine {
             try await repository.appendSegment(row)
             try await repository.upsertSpeaker(SpeakerRecord(sessionID: session, id: speakerID,
                                                               label: speakerName, isSelf: speakerID == "self"))
-        } catch { persistenceFailed = true }
+        } catch {
+            persistenceFailed = true
+            return
+        }
+        guard record?.id == session, state.isActive else { return }
         if duplicate {
             await drop(index, session: session)
             return
@@ -35,20 +47,48 @@ extension MeetingEngine {
         }
         let context = TextContext(source: source, speakerID: speakerID, interactive: false,
                                   settings: settings, project: project, wordTimings: raw.words)
-        pipelineTasks[index] = Task { [weak self, pipeline] in
-            let result = await pipeline.run(raw.text, context: context)
-            guard !Task.isCancelled else { return }
-            await self?.resolve(index: index, result: result, session: session)
+        cleanupQueue.append(MeetingCleanupJob(index: index, session: session,
+                                              context: context, pipeline: pipeline))
+        scheduleCleanup()
+    }
+
+    /// Bounded inference tasks. The persisted raw segment is the source of truth.
+    func scheduleCleanup() {
+        guard state.isActive else { return }
+        while pipelineTasks.count < Self.cleanupConcurrency, !cleanupQueue.isEmpty {
+            let job = cleanupQueue.removeFirst()
+            guard record?.id == job.session, !droppedIndexes.contains(job.index) else { continue }
+            pipelineTasks[job.index] = Task(priority: .utility) { [weak self] in
+                await self?.runCleanup(job)
+            }
+        }
+    }
+
+    private func runCleanup(_ job: MeetingCleanupJob) async {
+        defer {
+            pipelineTasks.removeValue(forKey: job.index)
+            scheduleCleanup()
+        }
+        guard record?.id == job.session, state.isActive, !Task.isCancelled else { return }
+        do {
+            guard let row = try await repository.segmentForProcessing(session: job.session, index: job.index) else {
+                persistenceFailed = true
+                return
+            }
+            guard !Task.isCancelled, !droppedIndexes.contains(job.index) else { return }
+            let result = await job.pipeline.run(row.rawText, context: job.context)
+            guard !Task.isCancelled, record?.id == job.session, state.isActive else { return }
+            await resolve(index: job.index, result: result, session: job.session)
+        } catch {
+            if !Task.isCancelled { persistenceFailed = true }
         }
     }
 
     func resolve(index: Int, result: PipelineResult, session: SessionID) async {
-        pipelineTasks.removeValue(forKey: index)
-        guard !droppedIndexes.contains(index) else { return }
+        guard record?.id == session, state.isActive, !droppedIndexes.contains(index) else { return }
         let text = result.draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The pipeline never invents empty text for non-empty input, but a defensive guard
-        // avoids turning a real segment into the dropped sentinel.
-        guard !text.isEmpty else { return }
+        // A valid filler-only result is not an error and must resolve the durable row.
+        guard !text.isEmpty || result.draft.cleanupState == .cleaned else { return }
         if let position = residentTurns.firstIndex(where: { $0.index == index }) {
             residentTurns[position].text = text
         }
@@ -138,7 +178,8 @@ extension MeetingEngine {
     func drop(_ index: Int, session: SessionID) async {
         droppedIndexes.insert(index)
         residentTurns.removeAll { $0.index == index }
-        pipelineTasks.removeValue(forKey: index)?.cancel()
+        cleanupQueue.removeAll { $0.index == index }
+        pipelineTasks[index]?.cancel()
         do {
             try await repository.updateCleaned(session: session, index: index, cleaned: "", state: .skipped)
         } catch { persistenceFailed = true }
