@@ -14,8 +14,7 @@ extension CleanupService {
         var failure: String?
     }
 
-    /// One model request and its guard checks. Failures are returned as data so
-    /// `cleanChunk` can split-and-retry without losing the timing/metric fields.
+    /// One model request and its guard checks; preserve failure and timing fields.
     private func attempt(_ plan: ChunkPlan, styling: String, structure: String,
                          protected: Protected, context: TextContext) async -> Attempt {
         if plan.tokens > config.hardTokenCap {
@@ -34,7 +33,7 @@ extension CleanupService {
         let measuredTokens: Int
         if plan.tokens > 0 { measuredTokens = plan.tokens }
         else { measuredTokens = await cleaner.countTokens(plan.text) }
-        let cap = min(config.maxNewTokens, Int(1.3 * Double(measuredTokens)) + 32)
+        let cap = min(800, config.maxNewTokens, Int((1.3 * Double(measuredTokens)).rounded(.up)) + 32)
         do {
             try Task.checkCancellation()
             let baseStructure = CleanupStructureDetector.structure(for: plan.text, configured: structure)
@@ -43,34 +42,35 @@ extension CleanupService {
             let canQuote = (config.format.spokenQuotes || context.settings.commandsEnabled)
                 && plan.text.localizedCaseInsensitiveContains("quote")
                 && protected.ranges(in: plan.text, detect: false).isEmpty
-            let modelInput = canQuote
-                ? SpokenQuotes.apply(plan.text, style: config.format.quoteStyle)
-                : plan.text
+            let modelInput = plan.text
+            let quoteReference = canQuote ? SpokenQuotes.apply(plan.text, style: config.format.quoteStyle) : plan.text
             // Acquire from the single global budget before starting the deadline.
             // Queue wait therefore never consumes the model's generation time.
-            try await Self.inferenceSemaphore.acquire(priority: CleanPriority.current)
+            let semaphore = admission
+            try await semaphore.acquire(priority: CleanPriority.current)
             let result: CleanResult
             do {
                 let options = CleanOptions(styling: styling, structure: detectedStructure, context: context.cleanupContext,
-                                           deadlineMs: deadline, maxNewTokens: cap)
+                                           deadlineMs: deadline, maxNewTokens: cap, preplanned: true)
                 if cleaner is any DeadlineManagedTextCleaner {
                     result = try await cleaner.clean(modelInput, options: options)
                 } else {
                     result = try await withDeadline(ms: deadline) { try await self.cleaner.clean(modelInput, options: options) }
                 }
-                await Self.inferenceSemaphore.release()
-            } catch { await Self.inferenceSemaphore.release(); throw error }
+                await semaphore.release()
+            } catch { await semaphore.release(); throw error }
             // S1-mini sometimes repeats a path segment it just emitted
             // ("lib/backend/backend/main/..."). Collapse that exact stutter so
             // a single mechanical slip does not discard an otherwise correct
             // cleanup and force the much weaker Tier-0 fallback.
             let collapsed = RepeatedPathSegment.collapse(result.text)
-            let repairedText = modelInput == plan.text ? collapsed
-                : QuoteGate.restoreDictatedContents(input: modelInput, output: collapsed)
+            let rendered = canQuote ? SpokenQuotes.apply(collapsed, style: config.format.quoteStyle) : collapsed
+            let repairedText = quoteReference == modelInput ? rendered
+                : QuoteGate.restoreDictatedContents(input: quoteReference, output: rendered)
             let checked = CleanResult(text: repairedText, tokensIn: result.tokensIn,
                                       tokensOut: result.tokensOut, hitTokenCap: result.hitTokenCap,
                                       latencyMs: result.latencyMs, prefillMs: result.prefillMs, generationMs: result.generationMs)
-            if let failure = CleanGuard.verify(input: modelInput, protected: protected, result: checked, cap: cap) {
+            if let failure = CleanGuard.verify(input: quoteReference, protected: protected, result: checked, cap: cap) {
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["SUPERFLOW_CLEANUP_DEBUG"] == "1" {
                     FileHandle.standardError.write(Data("CLEANUP_GUARD reason=\(failure)\nIN=\(modelInput)\nOUT=\(checked.text)\n".utf8))
@@ -80,12 +80,13 @@ extension CleanupService {
                                latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                                generationMs: result.generationMs, failure: String(describing: failure))
             }
-            if canQuote, config.format.spokenQuotes || modelInput != plan.text, !QuoteGate.preserved(input: modelInput, output: repairedText) {
+            if canQuote, config.format.spokenQuotes || quoteReference != modelInput, !QuoteGate.preserved(input: quoteReference, output: repairedText) {
                 return Attempt(text: repairedText, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
                                latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                                generationMs: result.generationMs, failure: String(describing: CleanGuard.Failure.quoteChanged))
             }
-            let laidOut = ParagraphBoundaries.restore(from: modelInput, in: repairedText)
+            let numbered = SpokenEnumerationShaper.restoreOrderedIntent(source: modelInput, output: repairedText)
+            let laidOut = ParagraphBoundaries.restore(from: modelInput, in: numbered)
             return Attempt(text: laidOut, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
                            latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                            generationMs: result.generationMs)
@@ -100,10 +101,8 @@ extension CleanupService {
         }
     }
 
-    /// Cleans a plan. On a guard failure, split the failing plan at sentence
-    /// boundaries, retry each leaf one level deeper (up to `config.retryDepth`),
-    /// keep the successful leaves and fall back ONLY the leaf that still fails.
-    func cleanChunk(_ plan: ChunkPlan, depth: Int = 0, styling: String, structure: String,
+    /// One attempt per planned span. A failure never fans out into model retries.
+    func cleanChunk(_ plan: ChunkPlan, styling: String, structure: String,
                     protected: Protected, context: TextContext) async -> ChunkOutcome {
         let single = await attempt(plan, styling: styling, structure: structure,
                                    protected: protected, context: context)
@@ -113,51 +112,11 @@ extension CleanupService {
                                 latencyMs: single.latencyMs, attempts: 1,
                                 prefillMs: single.prefillMs, generationMs: single.generationMs)
         }
-        // Retry on a real split only. `ownedText` excludes the planner's seam
-        // overlap, so re-splitting never re-introduces duplicated seam context.
-        let source = plan.ownedText.isEmpty ? plan.text : plan.ownedText
-        if depth < config.retryDepth, let leaves = Self.sentenceLeaves(source) {
-            var combined = ""
-            var tokensIn = 0, tokensOut = 0, latency = 0, attempts = 0
-            var allCleaned = true
-            var firstFailure: String?
-            var prefill: Int?, generation: Int?
-            for (offset, leaf) in leaves.enumerated() {
-                let sub = ChunkPlan(index: offset, text: leaf, tokens: await cleaner.countTokens(leaf))
-                let child = await cleanChunk(sub, depth: depth + 1, styling: styling,
-                                             structure: structure, protected: protected, context: context)
-                if !combined.isEmpty && !child.text.isEmpty { combined += " " }
-                combined += child.text
-                tokensIn += child.tokensIn
-                tokensOut += child.tokensOut
-                latency += child.latencyMs
-                attempts += child.attempts
-                if child.state == .fallback {
-                    allCleaned = false
-                    if firstFailure == nil { firstFailure = child.reason }
-                }
-                if prefill == nil { prefill = child.prefillMs }
-                if generation == nil { generation = child.generationMs }
-            }
-            return ChunkOutcome(index: plan.index, text: combined, state: allCleaned ? .cleaned : .fallback,
-                                tokensIn: tokensIn, tokensOut: tokensOut, latencyMs: latency,
-                                attempts: attempts, reason: firstFailure,
-                                prefillMs: prefill, generationMs: generation)
-        }
-        // Depth exhausted (or unsplittable): the original text is preserved.
-        return ChunkOutcome(index: plan.index, text: plan.text, state: .fallback,
+        // Never re-run a failed owned span. Preserve raw text and the rejection reason.
+        return ChunkOutcome(index: plan.index, text: plan.ownedText, state: .fallback,
                             tokensIn: single.tokensIn, tokensOut: single.tokensOut,
                             latencyMs: single.latencyMs, attempts: 1, reason: single.failure,
                             prefillMs: single.prefillMs, generationMs: single.generationMs)
-    }
-
-    private static func sentenceLeaves(_ text: String) -> [String]? {
-        let split = SentenceSplitter.split(text)
-        var leaves = split.complete.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let tail = split.remainder.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty { leaves.append(tail) }
-        let useful = leaves.filter { !$0.isEmpty }
-        return useful.count >= 2 ? useful : nil
     }
 
     private static func millis(from start: ContinuousClock.Instant) -> Int {

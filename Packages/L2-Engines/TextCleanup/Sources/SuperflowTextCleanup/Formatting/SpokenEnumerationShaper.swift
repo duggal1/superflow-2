@@ -36,10 +36,17 @@ public enum SpokenEnumerationShaper {
         guard !text.contains(String(repeating: "\u{60}", count: 3)), !text.contains("~~~") else { return text }
         return text.components(separatedBy: "\n").map { line in
             let ns = line as NSString
-            let matches = cardinalPattern.matches(in: line, range: NSRange(location: 0, length: ns.length))
+            let candidates = cardinalPattern.matches(in: line, range: NSRange(location: 0, length: ns.length))
+            // Only an actual marker starts an item. A quantity in the item is not a marker.
+            let matches = candidates.filter { marker in
+                if marker.range(at: 1).location != NSNotFound || marker.range(at: 3).location != NSNotFound { return true }
+                let remainder = ns.substring(from: NSMaxRange(marker.range))
+                let next = remainder.split(whereSeparator: \.isWhitespace).first?.lowercased() ?? ""
+                return actionWords.contains(next)
+            }
             guard matches.count >= 2, matches.count <= 10 else { return line }
             let intro = ns.substring(to: matches[0].range.location).trimmingCharacters(in: .whitespaces)
-            guard intro.isEmpty || intro.hasSuffix(":") else { return line }
+            guard intro.isEmpty || intro.hasSuffix(":") || (intro.hasSuffix(".") && matches.count >= 3) else { return line }
             var items: [String] = []
             for (index, marker) in matches.enumerated() {
                 let token = ns.substring(with: marker.range(at: 2)).lowercased()
@@ -58,6 +65,29 @@ public enum SpokenEnumerationShaper {
             return (intro.isEmpty ? "" : intro + "\n") + items.enumerated()
                 .map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         }.joined(separator: "\n")
+    }
+
+    /// S1-mini is trained to emit bullets rather than ordered lists. Recover
+    /// explicitly spoken numbering after generation, without changing item text.
+    public static func restoreOrderedIntent(source: String, output: String) -> String {
+        let shaped = explicitCardinals(source)
+        guard shaped != source else { return output }
+        let ordered = try! NSRegularExpression(pattern: #"^\s*\d+[.)]\s+"#)
+        let bullets = try! NSRegularExpression(pattern: #"^\s*[-*•]\s+"#)
+        func marker(_ regex: NSRegularExpression, _ line: String) -> NSRange? {
+            regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line))?.range
+        }
+        let count = shaped.components(separatedBy: "\n").filter { marker(ordered, $0) != nil }.count
+        let lines = output.components(separatedBy: "\n")
+        let indices = lines.indices.filter { marker(bullets, lines[$0]) != nil }
+        guard count >= 2, indices.count == count, let first = indices.first,
+              indices == Array(first..<(first + count)) else { return output }
+        var rendered = lines
+        for (offset, index) in indices.enumerated() {
+            guard let span = marker(bullets, lines[index]), let range = Range(span, in: lines[index]) else { return output }
+            rendered[index] = "\(offset + 1). " + lines[index][range.upperBound...]
+        }
+        return rendered.joined(separator: "\n")
     }
 
     private static func shapeLine(_ line: String) -> String {

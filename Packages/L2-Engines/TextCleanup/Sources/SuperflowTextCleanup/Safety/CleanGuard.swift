@@ -32,14 +32,17 @@ public enum CleanGuard {
             cursor = match.upperBound
             end = span.upperBound
         }
-        let segments = ListPlanner.plan(input, protected: protected)
+        // Comparison-only interpretation of spoken list markers; never rewrite the S1 input.
+        let orderedInput = SpokenEnumerationShaper.explicitCardinals(input)
+        let orderedIntent = orderedInput != input
+        let segments = ListPlanner.plan(orderedIntent ? Self.withoutEnumeration(orderedInput) : input, protected: protected)
         let comparable = segments.map { segment in
             switch segment {
             case .prose(let text): text
             case .list(let lead, let items): ([lead] + items).joined(separator: " ")
             }
         }.joined(separator: "\n")
-        let isList = segments.contains { segment in
+        let isList = orderedIntent || segments.contains { segment in
             if case .list = segment { return true }
             return false
         }
@@ -102,7 +105,7 @@ public enum CleanGuard {
                 .contains { spokenSeparators.contains($0.core.lowercased()) }
             if !hasSpokenPath { return .contentChanged }
         }
-        guard MeaningCarriers.accepts(comparable, result.text,
+        guard MeaningCarriers.accepts(comparable, Self.withoutEnumeration(result.text),
                                       allowsRevision: allowsRevision) else { return .contentChanged }
         let source = content(comparable)
         let cleaned = content(result.text)

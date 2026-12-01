@@ -133,6 +133,7 @@ extension MeetingEngine {
         let states = segments.filter { !MeetingDocumentProjection.isGap($0) }
             .map(\.cleanupState)
         if states.contains(.fallback) { return .fallback }
+        if states.contains(.pending) { return .pending }
         if states.contains(.cleaned) { return .cleaned }
         return .skipped
     }

@@ -2,15 +2,14 @@ import Foundation
 import SuperflowKernel
 
 public struct CleanupConfig: Sendable, Equatable {
-    public static let maximumInputTokens = 850
+    public static let maximumInputTokens = 800
     public var softTokenTarget: Int
     public var hardTokenCap: Int
     public var interactiveDeadlineMs: Int
     public var backgroundDeadlineMs: Int
     public var workers: Int
     public var ratioFloor: Double
-    /// Maximum number of sentence-split retries after a guard failure.
-    /// The retry loop lives in CleanupService; this value is its per-chunk cap.
+    /// Legacy configuration field; cleanup no longer retries rejected spans.
     public var retryDepth: Int
     public var hallucinationFloor: Int
     public var maxNewTokens: Int
@@ -26,9 +25,9 @@ public struct CleanupConfig: Sendable, Equatable {
     /// off except list and paragraph shaping after cleanup.
     public var format: FormatConfig
 
-    public init(softTokenTarget: Int = 600, hardTokenCap: Int = 850, interactiveDeadlineMs: Int = 1_500,
+    public init(softTokenTarget: Int = 550, hardTokenCap: Int = 800, interactiveDeadlineMs: Int = 1_500,
                 backgroundDeadlineMs: Int = 30_000, workers: Int = 6, ratioFloor: Double = 0.6,
-                retryDepth: Int = 3, hallucinationFloor: Int = 1_024, maxNewTokens: Int = 1_137,
+                retryDepth: Int = 0, hallucinationFloor: Int = 1_024, maxNewTokens: Int = 800,
                 overlapPercent: Double = 0.12, format: FormatConfig = FormatConfig()) {
         self.softTokenTarget = min(Self.maximumInputTokens, max(1, softTokenTarget))
         self.hardTokenCap = min(Self.maximumInputTokens, max(1, hardTokenCap))
@@ -43,7 +42,7 @@ public struct CleanupConfig: Sendable, Equatable {
         self.ratioFloor = ratioFloor
         self.retryDepth = retryDepth
         self.hallucinationFloor = hallucinationFloor
-        self.maxNewTokens = maxNewTokens
+        self.maxNewTokens = min(800, max(1, maxNewTokens))
         self.overlapPercent = overlapPercent
         self.format = format
     }

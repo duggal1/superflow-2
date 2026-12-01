@@ -27,7 +27,12 @@ actor LiveDictationCleanup {
                 }
             }
             if remaining.isEmpty, let head { return head }
-            let suffix = await pipeline.run(remaining, context: context)
+            var tailContext = context
+            if !context.wordTimings.isEmpty, remaining != tail || head != nil {
+                let count = remaining.split(whereSeparator: \.isWhitespace).count
+                tailContext.wordTimings = Array(context.wordTimings.suffix(count))
+            }
+            let suffix = await pipeline.run(remaining, context: tailContext)
             return LiveDictationCleanup.merge(head, suffix, rawTail: remaining)
         }
     }
@@ -127,9 +132,16 @@ actor LiveDictationCleanup {
         guard let head else { return suffix }
         var draft = suffix.draft
         let lastLine = head.text.split(separator: "\n").last?.trimmingCharacters(in: .whitespaces) ?? ""
-        let separator = lastLine.hasPrefix("- ") ? "\n\n" : " "
+        let nextLine = suffix.text.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let isList: (String) -> Bool = { line in
+            line.hasPrefix("- ") || line.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) != nil
+        }
+        let separator = isList(lastLine) && isList(nextLine) ? "\n" : isList(lastLine) ? "\n\n" : " "
         draft.text = [head.text, suffix.text.isEmpty && suffix.draft.cleanupState != .cleaned
                       ? rawTail : suffix.text].filter { !$0.isEmpty }.joined(separator: separator)
+        if head.draft.cleanupState == .fallback || suffix.draft.cleanupState == .fallback {
+            draft.cleanupState = .fallback
+        }
         draft.diagnostics.insert(contentsOf: head.draft.diagnostics, at: 0)
         return PipelineResult(draft: draft, timings: head.timings + suffix.timings,
                               shortCircuitedBy: suffix.shortCircuitedBy)

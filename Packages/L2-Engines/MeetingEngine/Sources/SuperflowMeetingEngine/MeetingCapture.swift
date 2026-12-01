@@ -138,7 +138,10 @@ extension MeetingEngine {
         for task in eventTasks.values { task.cancel() }
         eventTasks.removeAll()
         await diarizer?.finish()
-        for task in pipelineTasks.values { await task.value }
+        // Workers can admit another durable span when they finish. Drain the
+        // live queue, not a one-time snapshot of the original worker set.
+        scheduleCleanup()
+        while let task = pipelineTasks.values.first { await task.value }
         pipelineTasks.removeAll()
     }
 

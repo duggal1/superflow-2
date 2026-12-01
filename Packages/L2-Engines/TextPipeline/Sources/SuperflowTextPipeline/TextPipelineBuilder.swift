@@ -36,22 +36,22 @@ public struct TextPipelineDependencies: Sendable {
     }
 }
 
-/// S1-mini receives the transcript after safe pre-normalization, and the
-/// deterministic dictionary stages run again after it. Model cleanup must
-/// never be the first name fixer: strong aliases and model families give
-/// the cleanup model the corrected terminology, while Tier B stays gated.
+/// S1-mini receives raw ASR; deterministic repairs and normalization run afterwards.
 public enum TextPipelineBuilder {
     public static func make(settings: AppSettings,
                             dependencies: TextPipelineDependencies = TextPipelineDependencies()) -> TextPipeline {
         var stages: [any SuperflowPorts.TextStage] = []
+        if settings.cleanupEnabled, let cleaner = dependencies.cleaner {
+            stages.append(CleanupStage(service: cleaner))
+        }
         stages.append(SelfCorrectionStage())
-        stages.append(TranscriptionRepairStage(id: "preCleanupRepair"))
-        stages.append(AIEraResolverStage(id: "aiEraPreCleanup"))
+        stages.append(TranscriptionRepairStage(id: "earlyPostCleanupRepair"))
+        stages.append(AIEraResolverStage(id: "aiEraEarlyPostCleanup"))
         stages.append(PreCleanupModelNameStage())
         let preGate = TechDictionaryGate(userEntries: dependencies.lexiconEntries,
                                          project: dependencies.project)
         stages.append(LexiconStage(entries: TechDictionary.lexiconEntries(),
-                                   id: "techDictionaryPreCleanup",
+                                   id: "techDictionaryEarlyPostCleanup",
                                    includeCanonical: false,
                                    filter: { trigger, canonical, line, context in
                                        return preGate.accepts(trigger: trigger, canonical: canonical,
@@ -60,16 +60,11 @@ public enum TextPipelineBuilder {
         if settings.disfluency.enabled {
             stages.append(DisfluencyStage(settings: settings.disfluency))
         }
-        // plan.md §12 stage 5: numbers are canonicalized before S1 so the
-        // cleanup model sees canonical numerals and no second normalization
-        // pass is needed after generation.
+        // Apply dictated layout and numbers only after the model has seen raw ASR.
         if settings.commandsEnabled {
             stages.append(DictatedLayoutStage())
         }
         stages.append(NumbersAdapter())
-        if settings.cleanupEnabled, let cleaner = dependencies.cleaner {
-            stages.append(CleanupStage(service: cleaner))
-        }
         stages.append(TranscriptionRepairStage(id: "postCleanupRepair"))
         stages.append(AIEraResolverStage(id: "aiEraPostCleanup"))
         stages.append(PostDedupeStage())

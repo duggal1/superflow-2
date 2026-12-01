@@ -43,6 +43,8 @@ public actor MeetingEngine {
     var recognitionTasks: [AudioSourceKind: Task<Void, Never>] = [:]
     var eventTasks: [AudioSourceKind: Task<Void, Never>] = [:]
     var pipelineTasks: [Int: Task<Void, Never>] = [:]
+    var cleanupQueue: [MeetingCleanupJob] = []
+    static let cleanupConcurrency = ProcessInfo.processInfo.physicalMemory <= 8 * 1_073_741_824 ? 1 : 2
     var residentTurns: [MeetingTurn] = []
     var droppedIndexes: Set<Int> = []
     var nextIndex = 0
@@ -85,6 +87,18 @@ public actor MeetingEngine {
         if let lastDocument, !state.isActive { return lastDocument }
         guard let record else { return nil }
         return liveDocument(record: record)
+    }
+
+    /// Read the complete durable transcript on an explicit intelligence request.
+    /// The ordinary live UI continues to use only its bounded resident window.
+    public func evidenceDocument() async throws -> MeetingDocument? {
+        guard state.isActive else { return lastDocument }
+        guard let record else { return nil }
+        let segments = try await repository.segments(session: record.id)
+        let speakers = try await repository.speakers(session: record.id)
+        guard self.record?.id == record.id else { return nil }
+        return MeetingDocumentProjection.make(record: record, segments: segments,
+            speakers: speakers, notices: notices, durationMs: lastEndMs)
     }
 
     /// Settings and pipeline changes apply to the next committed segment. An
@@ -180,7 +194,11 @@ public actor MeetingEngine {
             try await repository.finalizeSession(record.id, endedAt: endedAt, status: .complete,
                                                  durationMs: document.durationMs, wordCount: words,
                                                  cleanupState: cleanup)
-            if !settings.keepJournals { await journals.delete(session: record.id) }
+            // A partially recognized meeting retains its original audio for recovery.
+            if !settings.keepJournals, lostStreams.isEmpty,
+               cleanup != .fallback, cleanup != .pending {
+                await journals.delete(session: record.id)
+            }
             lastDocument = document
             transition(.complete(record.id))
             emit(.finished(record.id, document))
@@ -199,12 +217,15 @@ public actor MeetingEngine {
         for task in sampleTasks.values { task.cancel() }
         for task in recognitionTasks.values { task.cancel() }
         for task in eventTasks.values { task.cancel() }
-        for task in pipelineTasks.values { task.cancel() }
+        cleanupQueue.removeAll()
+        let cancelledCleanup = Array(pipelineTasks.values)
+        for task in cancelledCleanup { task.cancel() }
         for source in [mic, system].compactMap({ $0 }) { await source.stop() }
         for task in sampleTasks.values { await task.value }
         for stream in recognitionStreams.values { await stream.finish() }
         for task in recognitionTasks.values { await task.value }
         for writer in writers.values { _ = await writer.close() }
+        for task in cancelledCleanup { await task.value }
         if let id {
             await journals.delete(session: id)
             try? await repository.deleteSession(id)
@@ -265,6 +286,7 @@ public actor MeetingEngine {
         recognitionTasks.removeAll()
         eventTasks.removeAll()
         pipelineTasks.removeAll()
+        cleanupQueue.removeAll()
         residentTurns.removeAll()
         droppedIndexes.removeAll()
         nextIndex = 0

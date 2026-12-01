@@ -14,20 +14,27 @@ public actor XPCInferenceHelperRuntime: LlamaRuntime {
     /// reconnects with the same placement instead of reverting to the default.
     private var compute: ModelCompute = .gpu
     private var ready = false
+    private var loading: (id: UUID, task: Task<Void, any Error>)?
 
     public init(serviceName: String = "com.superflow.app.InferenceHelper") {
         self.serviceName = serviceName
     }
 
     public func load(modelURL: URL, compute: ModelCompute) async throws {
+        if let loading {
+            try await loading.task.value
+            if self.loading?.id == loading.id { self.loading = nil }
+        }
+        if self.modelURL == modelURL, self.compute == compute, ready { return }
+        ready = false
         self.modelURL = modelURL
         self.compute = compute
-        try await connectAndLoad(modelURL)
+        try await ensureLoaded()
     }
 
     public func countTokens(_ text: String) async -> Int? {
-        guard ready else { return nil }
         do {
+            try await ensureLoaded()
             let reply: Int = try await request { proxy, finish in
                 proxy.countTokens(in: text) { count, error in
                     if let error {
@@ -48,9 +55,7 @@ public actor XPCInferenceHelperRuntime: LlamaRuntime {
     }
 
     public func completion(prompt: String, maxTokens: Int, deadlineMs: Int) async throws -> LlamaCompletion {
-        guard ready else {
-            throw XPCInferenceError.helper("The inference helper is not ready.")
-        }
+        try await ensureLoaded()
         let interactive = CleanPriority.current == .interactive
         // One inference attempt per chunk. Reconnecting and replaying a failed
         // completion made the same dictation unpredictably slow. The caller
@@ -71,6 +76,17 @@ public actor XPCInferenceHelperRuntime: LlamaRuntime {
                 }
             }
         }
+    }
+
+    private func ensureLoaded() async throws {
+        if ready { return }
+        if let loading { try await loading.task.value; return }
+        guard let modelURL else { throw XPCInferenceError.helper("No S1 model configured.") }
+        let id = UUID()
+        let task = Task { try await connectAndLoad(modelURL) }
+        loading = (id, task)
+        defer { if loading?.id == id { loading = nil } }
+        try await task.value
     }
 
     private func connectAndLoad(_ modelURL: URL) async throws {
@@ -101,7 +117,8 @@ public actor XPCInferenceHelperRuntime: LlamaRuntime {
         _ operation: (InferenceHelperProtocol, @escaping (Result<Value, XPCInferenceError>) -> Void) -> Void
     ) async throws -> Value {
         let connection = getConnection()
-        return try await withCheckedThrowingContinuation { continuation in
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
             let reply = XPCReply<Value>(continuation)
             let remote = connection.remoteObjectProxyWithErrorHandler { error in
                 reply.fail(String(describing: error))
@@ -111,6 +128,10 @@ public actor XPCInferenceHelperRuntime: LlamaRuntime {
                 return
             }
             operation(proxy) { result in reply.resolve(result) }
+            }
+        } catch let error as XPCInferenceError {
+            if case .connection = error, self.connection === connection { invalidateConnection() }
+            throw error
         }
     }
 

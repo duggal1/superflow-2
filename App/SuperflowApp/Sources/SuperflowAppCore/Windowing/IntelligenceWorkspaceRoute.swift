@@ -3,6 +3,7 @@ import SuperflowDesignSystem
 import SuperflowFeatureMeetings
 import SuperflowFeatureSettings
 import SuperflowMeetingIntelligence
+import SuperflowMeetingEngine
 import SuperflowUIComponents
 import SwiftUI
 
@@ -49,15 +50,17 @@ struct IntelligenceWorkspaceRoute: View {
                     VStack(alignment: .leading, spacing: Space.md) {
                         TextField("Ask a question", text: $question)
                             .textFieldStyle(.roundedBorder)
-                            .onSubmit(submit)
+                            .onSubmit { submit() }
                         Toggle("Include the active or selected meeting", isOn: $includeMeeting)
-                        Text("Meeting text is sent to Reflection only when selected and you submit a question.")
+                        Text("When enabled, Ask or Generate notes sends meeting excerpts to Reflection.")
                             .appType(.caption)
                             .foregroundStyle(Tok.text2)
                         HStack {
                             AppButton("Ask", kind: .primary,
                                       enabled: !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                         && preparation == nil) { submit() }
+                            AppButton("Generate notes", kind: .secondary,
+                                      enabled: includeMeeting && preparation == nil) { submit(notes: true) }
                             if preparation != nil {
                                 ProgressView().controlSize(.small)
                                 AppButton("Cancel", kind: .quiet) { cancelPreparation() }
@@ -92,9 +95,9 @@ struct IntelligenceWorkspaceRoute: View {
         preparation = nil
     }
 
-    private func submit() {
+    private func submit(notes: Bool = false) {
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, preparation == nil,
+        guard (notes || !prompt.isEmpty), (!notes || includeMeeting), preparation == nil,
               let environment = coordinator.environment else { return }
         let useMeeting = includeMeeting
         assistant?.cancel()
@@ -123,20 +126,31 @@ struct IntelligenceWorkspaceRoute: View {
             session.screenAware = defaults.bool(forKey: "intelligence.screenAware")
 
             if useMeeting {
-                let active = await environment.meetingEngine.currentDocument
                 let selected = coordinator.meetingsModel?.past.selectedDocument
-                guard let document = active ?? selected else {
+                let active = await environment.meetingEngine.currentState.isActive
+                let document: MeetingDocument?
+                do {
+                    if active { document = try await environment.meetingEngine.evidenceDocument() }
+                    else if let selected { document = selected }
+                    else { document = try await environment.meetingEngine.evidenceDocument() }
+                } catch {
+                    self.error = "Could not read the meeting transcript."
+                    return
+                }
+                guard let document, !document.turns.isEmpty else {
                     error = "Start a meeting or select one in Meetings first."
                     return
                 }
-                // Preserve the full document for this explicit request; the
-                // engine's rolling transcript buffer is deliberately bounded.
-                session.background = document.turns.map { "\($0.speakerName): \($0.text)" }
-                    .joined(separator: "\n")
+                let evidence = MeetingEvidenceContext.chunks(document: document)
+                guard !evidence.isEmpty, !Task.isCancelled else { return }
+                assistant = session
+                if notes { session.notes(evidence: evidence) }
+                else { session.ask(prompt, evidence: MeetingEvidenceContext.relevant(document: document, question: prompt)) }
+            } else {
+                guard !Task.isCancelled else { return }
+                assistant = session
+                session.ask(prompt)
             }
-            guard !Task.isCancelled else { return }
-            assistant = session
-            session.ask(prompt)
         }
     }
 }
@@ -164,6 +178,9 @@ private struct IntelligenceWorkspaceAnswer: View {
                 }
             case .failed(let message):
                 Text(message).appType(.body).foregroundStyle(Tok.text2)
+            }
+            if let warning = assistant.evidenceWarning {
+                Text(warning).appType(.caption).foregroundStyle(Tok.text2)
             }
             HStack {
                 switch assistant.phase {
