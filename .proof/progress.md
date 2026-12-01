@@ -1,26 +1,39 @@
 # Plan
 
-Goal: make the 60-second at 2x dictation replay finish cleanup before stop returns, at hyper-fast stop-to-insertion latency, with real repeated end-to-end proof.
+Goal: delete the installed Superflow binary, ensure the local signing identity is present, rebuild a
+signed release app, verify it, install to /Applications, and open it.
 
-Non-goals: no fake/synthetic timings, no shrinking the audio fixture, no bypassing ASR or S1-mini, no weakening tests, no killing unrelated processes, no subagents.
+Non-goals: no source-code feature changes, no reverting prior work, no notarization/Developer ID
+release, no touching model files or user data.
 
-Invariants: Nemotron final text remains authoritative; every source word is either accepted cleaned output or raw fallback; chunk seams preserve order and context; cleanup deadlines and token caps stay enforced; final insertion is once-only.
+Invariants:
+- User explicitly authorized deleting the current binary; no other files are deleted.
+- Signing uses the stable `Superflow Development` identity so TCC grants survive rebuilds.
+- Verification is headless; the app is only opened at the end, as explicitly requested.
+- Git: pull before start (done, already up to date); no secrets in commits.
 
-Failure modes: cleanup still in flight at stop; coordinator deadline abandons work; model queue saturated at stop; tail segment left raw; word loss at seams; disk/memory pressure invalidating measurement.
-
-Plan:
-1. Inspect current stop/cleanup path and replay harness; establish a real baseline on the 60-second WAV at 2x with the shipped code. Verify: repeated `Replay` runs report timing, unfinished count, words.
-2. Write failing regression tests for the measured limiter before changing production code. Verify: focused tests fail on current code.
-3. Implement the smallest real fix so pending cleanup drains before stop returns. Verify: focused tests pass, full suites pass.
-4. Re-run the real 60-second replay repeatedly; confirm zero unfinished, word retention, and lower stop-to-insertion. Verify: replay logs.
-5. Write before/after tables and audit all requirements; commit, pull, push main.
+Steps:
+1. Ensure signing identity (`tools/dev-signing`) — verify command: `security find-identity -v -p codesigning`.
+2. Delete current binary (`/Applications/Superflow.app`, stale `dist/Superflow.app`) — verify: `ls` shows none.
+3. Rebuild release with `SUPERFLOW_SIGN_IDENTITY="Superflow Development" make app` — verify: build exits 0, dist/Superflow.app exists.
+4. Verify signature + structure headlessly — verify: `codesign --verify --deep --strict` + entitlement check.
+5. Install to `/Applications/Superflow.app` — verify: `codesign -dvv` on installed copy shows the identity.
+6. Open installed app — verify: process is running.
+7. Completion audit (two passes) and report.
 
 Progress:
-- New task started; prior proof archived to `.proof/archive/20261121T094344Z`.
-- Archived 60-second result was 3,598 ms and 19,177 ms with unfinished cleanup; not yet re-measured on shipped code.
-- Disk is at 1.7 GiB free; will keep a safety floor before disk-heavy builds.
-- Re-measured shipped code: 60 s @2x was 1,311–1,653 ms with zero unfinished, so the archived 19 s figure was from an abandoned path.
-- Rejected two real alternatives with measurements: trailing-sentence pre-clean (5–23 s, churned 1 S1 context) and two contexts (no latency benefit). Logs kept in `.proof/stream/`.
-- Added `waitForReady` to the coordinator and a 200 ms insertion budget in `stop()`; cleanup now drains with an 8 s deadline after insertion. Added `InsertionBudgetTests`; it failed before the change and passes after.
-- Final real replay: 6/6 runs finished, 174/174 words, stop-to-insertion median 547 ms (327–1,027), zero deadlines. Two full SessionEngine passes: 54 tests, 0 failures.
-- Results and before/after tables in `.proof/results.md`.
+- Previous proof archived to `.proof/archive/20261124T170052Z/`.
+- Preflight: git clean/up to date; `/Applications/Superflow.app` present and signed with `Superflow Development`;
+  no `dist/Superflow.app`; no running Superflow; identity already exists; macOS 27.2 / Xcode 27.2.
+- Step 1 DONE: `./tools/dev-signing` confirmed identity "Superflow Development" (9CCF4387...), 1 valid identity.
+- Step 2 DONE: deleted `/Applications/Superflow.app` and stale `dist/Superflow.app`; both absent afterwards.
+- Step 3 DONE: `SUPERFLOW_SIGN_IDENTITY="Superflow Development" make app` exit 0, 264s app + 27s helper release
+  builds; packager output "identity: Superflow Development" (evidence: .proof/build.log).
+- Step 4 DONE: headless verification PASS — plutil OK, arm64 Mach-O, helper + dylibs nested,
+  `codesign --verify --deep --strict` PASS, audio-input entitlement PASS, helper verify PASS
+  (evidence: .proof/verify.log).
+- Step 5 DONE: `mv dist/Superflow.app /Applications/Superflow.app`; installed copy signed by
+  "Superflow Development", deep-strict verify PASS, entitlement PASS; no bundle left in dist/.
+- Step 6 DONE: `open /Applications/Superflow.app`; process 3098 running from installed path; Accessibility
+  reports 1 window.
+- Next: independent review + second completion-audit pass.

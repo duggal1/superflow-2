@@ -175,7 +175,7 @@ public struct MainWindowRootView: View {
         case .models:
             if let model = coordinator.modelsModel { ModelsView(vm: model) }
         case .intelligence:
-            IntelligenceWorkspaceRoute(coordinator: coordinator, menu: menuBar)
+            IntelligenceWorkspaceRoute(coordinator: coordinator, menu: coordinator.menuBarController)
         case .settings:
             if let model = coordinator.settingsModel { SettingsView(model: model) }
         }

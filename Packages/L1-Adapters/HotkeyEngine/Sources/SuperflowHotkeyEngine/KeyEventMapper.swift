@@ -142,28 +142,44 @@ public struct ModifierEventMapper: Sendable {
     private var tracker = ModifierPressTracker()
     private var fnDown = false
     private var commandDown = false
+    private var leftCommandDown = false
+    private var voiceTap = VoiceControlTap()
 
     public init() {}
 
     public mutating func reset() {
         tracker.reset()
+        voiceTap.reset()
         // Keep the last snapshot: a release after tap recovery must still emit
         // an up edge for a gesture that began before the interruption.
     }
 
+    public mutating func cancelVoiceTap() { voiceTap.cancel() }
+
     public mutating func events(keyCode: Int64, flags: CGEventFlags, timestampNs: UInt64,
                                 dictationKey: DictationKey,
-                                intelligenceTriggerKey: IntelligenceTriggerKey? = nil) -> [KeyEvent] {
+                                intelligenceTriggerKey: IntelligenceTriggerKey? = nil,
+                                voiceCommandsEnabled: Bool = false) -> [KeyEvent] {
         let tracked = tracker.isDown(keyCode: keyCode)
+        if keyCode == KeyCode.leftCommand {
+            leftCommandDown = flags.contains(.maskCommand) && tracked
+        } else if !flags.contains(.maskCommand) {
+            leftCommandDown = false
+        }
         var result: [KeyEvent] = []
-        if let intelligenceTriggerKey,
+        if voiceCommandsEnabled,
+           voiceTap.flagsChanged(keyCode: keyCode, flags: flags, timestamp: timestampNs) {
+            result.append(KeyEvent(kind: .voiceCommandToggle, timestampNs: timestampNs))
+        }
+        let reservedControl = voiceCommandsEnabled && keyCode == KeyCode.leftControl
+        if !reservedControl, let intelligenceTriggerKey,
            keyCode == Int64(intelligenceTriggerKey.keyCode),
            KeyEventMapper.modifierIsDown(keyCode, flags: flags, tracked: tracked) {
             result.append(KeyEvent(kind: .intelligenceDown, timestampNs: timestampNs))
         }
-        let isIntelligenceTrigger = intelligenceTriggerKey.map {
+        let isIntelligenceTrigger = reservedControl || (intelligenceTriggerKey.map {
             keyCode == Int64($0.keyCode)
-        } ?? false
+        } ?? false)
         let mapped = isIntelligenceTrigger
             ? nil
             : KeyEventMapper.flagsChanged(keyCode: keyCode, flags: flags,
@@ -172,7 +188,14 @@ public struct ModifierEventMapper: Sendable {
         let physicalCommands = UInt64(NX_DEVICERCMDKEYMASK | NX_DEVICELCMDKEYMASK)
         let nextCommand: Bool?
         if keyCode == KeyCode.rightCommand {
-            nextCommand = mapped?.kind == .rightCmdDown
+            // With no side flags and no left Command held, the aggregate
+            // bit is authoritative. Repeated flagsChanged events must not
+            // toggle a right-Command press into a spurious release.
+            if flags.rawValue & physicalCommands == 0, !leftCommandDown {
+                nextCommand = flags.contains(.maskCommand)
+            } else {
+                nextCommand = KeyEventMapper.modifierIsDown(keyCode, flags: flags, tracked: tracked)
+            }
         } else if flags.rawValue & physicalCommands != 0 || !flags.contains(.maskCommand) {
             nextCommand = flags.rawValue & UInt64(NX_DEVICERCMDKEYMASK) != 0
         } else {
