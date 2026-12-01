@@ -86,6 +86,17 @@ public actor CleanupService {
     /// sessions actually available, no matter how many cleanups are in flight.
     private static let sessionBudget = 10
     static let inferenceSemaphore = AsyncSemaphore(sessionBudget)
+    // Match the native runtime's safe context count; the GPU queue must not
+    // consume the generation budget of work still waiting for a context.
+    private static let residentBudget: Int = {
+        let gb = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        if gb <= 8 { return 1 }
+        return min(10, max(1, min(Int(gb / 2), ProcessInfo.processInfo.activeProcessorCount / 2)))
+    }()
+    private static let residentSemaphore = AsyncSemaphore(residentBudget)
+    var admission: AsyncSemaphore {
+        cleaner is any PreparingTextCleaner ? Self.residentSemaphore : Self.inferenceSemaphore
+    }
 
     public init(cleaner: any TextCleaner, config: CleanupConfig = CleanupConfig(),
                 metrics: any MetricsSink = NoopMetrics(),
@@ -96,6 +107,9 @@ public actor CleanupService {
         bounded.hardTokenCap = min(CleanupConfig.maximumInputTokens, max(1, config.hardTokenCap))
         bounded.workers = min(10, max(1, config.workers))
         bounded.maxNewTokens = min(800, max(1, config.maxNewTokens))
+        // 590 input tokens require at most 799 output tokens by the model-card sizing rule.
+        bounded.hardTokenCap = min(bounded.hardTokenCap, 590)
+        bounded.softTokenTarget = min(bounded.softTokenTarget, bounded.hardTokenCap)
         bounded.overlapPercent = 0 // Each raw span is submitted once; no repeated seam input.
         self.config = bounded
         self.structureMapping = structureMapping
@@ -108,6 +122,14 @@ public actor CleanupService {
         guard !tier0.isEmpty else { return CleanupOutcome(text: "", state: .skipped, chunks: [], diagnostics: []) }
         guard context.settings.cleanupEnabled else {
             return CleanupOutcome(text: tier0, state: .skipped, chunks: [], diagnostics: [])
+        }
+        if let preparing = cleaner as? any PreparingTextCleaner {
+            do { try await preparing.ensureReady() }
+            catch {
+                metrics.event("cleanup.chunk.helper_unavailable", [:])
+                return CleanupOutcome(text: tier0, state: .fallback, chunks: [],
+                    diagnostics: [Diagnostic(stage: "cleanup", message: String(describing: error))])
+            }
         }
         guard await cleaner.isReady else {
             metrics.event("cleanup.chunk.helper_unavailable", [:])
@@ -165,7 +187,8 @@ public actor CleanupService {
         // there are sessions, so queued calls cannot stall into a raw fallback.
         let totalTokens = plans.reduce(0) { $0 + $1.tokens }
         let neededChunks = max(1, (totalTokens + 799) / 800)
-        let workerCount = min(config.workers, plans.count, Self.sessionBudget, max(2, neededChunks))
+        let budget = cleaner is any PreparingTextCleaner ? Self.residentBudget : Self.sessionBudget
+        let workerCount = min(config.workers, plans.count, budget, max(2, neededChunks))
         await withTaskGroup(of: ChunkOutcome.self) { group in
             var next = 0
             for _ in 0..<workerCount {

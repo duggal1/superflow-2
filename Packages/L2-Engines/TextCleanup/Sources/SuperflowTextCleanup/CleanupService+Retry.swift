@@ -33,7 +33,7 @@ extension CleanupService {
         let measuredTokens: Int
         if plan.tokens > 0 { measuredTokens = plan.tokens }
         else { measuredTokens = await cleaner.countTokens(plan.text) }
-        let cap = min(800, config.maxNewTokens, Int(1.3 * Double(measuredTokens)) + 32)
+        let cap = min(800, config.maxNewTokens, Int((1.3 * Double(measuredTokens)).rounded(.up)) + 32)
         do {
             try Task.checkCancellation()
             let baseStructure = CleanupStructureDetector.structure(for: plan.text, configured: structure)
@@ -42,34 +42,35 @@ extension CleanupService {
             let canQuote = (config.format.spokenQuotes || context.settings.commandsEnabled)
                 && plan.text.localizedCaseInsensitiveContains("quote")
                 && protected.ranges(in: plan.text, detect: false).isEmpty
-            let modelInput = canQuote
-                ? SpokenQuotes.apply(plan.text, style: config.format.quoteStyle)
-                : plan.text
+            let modelInput = plan.text
+            let quoteReference = canQuote ? SpokenQuotes.apply(plan.text, style: config.format.quoteStyle) : plan.text
             // Acquire from the single global budget before starting the deadline.
             // Queue wait therefore never consumes the model's generation time.
-            try await Self.inferenceSemaphore.acquire(priority: CleanPriority.current)
+            let semaphore = admission
+            try await semaphore.acquire(priority: CleanPriority.current)
             let result: CleanResult
             do {
                 let options = CleanOptions(styling: styling, structure: detectedStructure, context: context.cleanupContext,
-                                           deadlineMs: deadline, maxNewTokens: cap)
+                                           deadlineMs: deadline, maxNewTokens: cap, preplanned: true)
                 if cleaner is any DeadlineManagedTextCleaner {
                     result = try await cleaner.clean(modelInput, options: options)
                 } else {
                     result = try await withDeadline(ms: deadline) { try await self.cleaner.clean(modelInput, options: options) }
                 }
-                await Self.inferenceSemaphore.release()
-            } catch { await Self.inferenceSemaphore.release(); throw error }
+                await semaphore.release()
+            } catch { await semaphore.release(); throw error }
             // S1-mini sometimes repeats a path segment it just emitted
             // ("lib/backend/backend/main/..."). Collapse that exact stutter so
             // a single mechanical slip does not discard an otherwise correct
             // cleanup and force the much weaker Tier-0 fallback.
             let collapsed = RepeatedPathSegment.collapse(result.text)
-            let repairedText = modelInput == plan.text ? collapsed
-                : QuoteGate.restoreDictatedContents(input: modelInput, output: collapsed)
+            let rendered = canQuote ? SpokenQuotes.apply(collapsed, style: config.format.quoteStyle) : collapsed
+            let repairedText = quoteReference == modelInput ? rendered
+                : QuoteGate.restoreDictatedContents(input: quoteReference, output: rendered)
             let checked = CleanResult(text: repairedText, tokensIn: result.tokensIn,
                                       tokensOut: result.tokensOut, hitTokenCap: result.hitTokenCap,
                                       latencyMs: result.latencyMs, prefillMs: result.prefillMs, generationMs: result.generationMs)
-            if let failure = CleanGuard.verify(input: modelInput, protected: protected, result: checked, cap: cap) {
+            if let failure = CleanGuard.verify(input: quoteReference, protected: protected, result: checked, cap: cap) {
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["SUPERFLOW_CLEANUP_DEBUG"] == "1" {
                     FileHandle.standardError.write(Data("CLEANUP_GUARD reason=\(failure)\nIN=\(modelInput)\nOUT=\(checked.text)\n".utf8))
@@ -79,7 +80,7 @@ extension CleanupService {
                                latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                                generationMs: result.generationMs, failure: String(describing: failure))
             }
-            if canQuote, config.format.spokenQuotes || modelInput != plan.text, !QuoteGate.preserved(input: modelInput, output: repairedText) {
+            if canQuote, config.format.spokenQuotes || quoteReference != modelInput, !QuoteGate.preserved(input: quoteReference, output: repairedText) {
                 return Attempt(text: repairedText, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
                                latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                                generationMs: result.generationMs, failure: String(describing: CleanGuard.Failure.quoteChanged))

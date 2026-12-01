@@ -171,7 +171,7 @@ public struct UnavailableLlamaRuntime: LlamaRuntime {
 
 /// Tier 1 cleaner. Model load is lazy so app launch never blocks on a
 /// multi-gigabyte file; the composition root calls `prepare()` during warm-up.
-public actor LlamaCleaner: DeadlineManagedTextCleaner {
+public actor LlamaCleaner: DeadlineManagedTextCleaner, PreparingTextCleaner {
     private let modelProvider: any ModelProvider
     private let runtime: any LlamaRuntime
     /// Number of S1 contexts used in parallel for a long transcript. Bounded:
@@ -223,6 +223,10 @@ public actor LlamaCleaner: DeadlineManagedTextCleaner {
         }
     }
 
+    public func ensureReady() async throws {
+        if !ready { try await prepare(compute: loadedCompute ?? .gpu) }
+    }
+
     public func countTokens(_ text: String) async -> Int {
         guard ready, !text.isEmpty else { return 0 }
         if let count = await runtime.countTokens(text), count > 0 { return count }
@@ -237,7 +241,7 @@ public actor LlamaCleaner: DeadlineManagedTextCleaner {
         if !ready { try await prepare() }
         let started = DispatchTime.now().uptimeNanoseconds
         let wordCount = text.split(whereSeparator: \.isWhitespace).count
-        guard wordCount > Self.chunkWordThreshold else {
+        guard !options.preplanned, wordCount > Self.chunkWordThreshold else {
             return try await cleanSingle(text, options: options, started: started)
         }
         let chunks = Self.split(text, wordsPerChunk: Self.wordsPerChunk)
@@ -291,7 +295,10 @@ public actor LlamaCleaner: DeadlineManagedTextCleaner {
         // own tokenizer; UTF-8 length is a conservative bound if it is unavailable.
         let measuredTokens = await runtime.countTokens(text)
         let inputTokens = measuredTokens.flatMap { $0 > 0 ? $0 : nil } ?? text.utf8.count
-        let outputCap = Self.outputTokenCap(inputTokens: inputTokens, configured: options.maxNewTokens)
+        if options.preplanned, inputTokens > 800 {
+            throw SuperflowError.invalidState("S1 planned input exceeds 800 tokens")
+        }
+        let outputCap = Self.outputTokenCap(inputTokens: inputTokens, configured: options.preplanned ? min(800, options.maxNewTokens) : options.maxNewTokens)
         let output = try await runtime.completion(prompt: prompt, maxTokens: outputCap,
                                                   deadlineMs: options.deadlineMs)
         let cleaned = LlamaPrompt.sanitize(output.text)

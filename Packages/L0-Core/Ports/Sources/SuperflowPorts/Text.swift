@@ -13,13 +13,16 @@ public struct CleanOptions: Sendable, Equatable {
     public var context: String
     public var deadlineMs: Int
     public var maxNewTokens: Int
+    /// True when the upstream token planner already owns this span.
+    public var preplanned: Bool
     public init(styling: String = "semi-formal", structure: String = "lists", context: String = "general",
-                deadlineMs: Int = 1_500, maxNewTokens: Int = 1_024) {
+                deadlineMs: Int = 1_500, maxNewTokens: Int = 1_024, preplanned: Bool = false) {
         self.styling = styling
         self.structure = structure
         self.context = context
         self.deadlineMs = deadlineMs
         self.maxNewTokens = maxNewTokens
+        self.preplanned = preplanned
     }
 }
 
@@ -60,6 +63,11 @@ public struct GrammarLint: Sendable, Equatable {
         self.kind = kind
         self.suggestion = suggestion
     }
+}
+
+/// A resident cleaner can wait for an existing warm-up before admitting work.
+public protocol PreparingTextCleaner: TextCleaner {
+    func ensureReady() async throws
 }
 
 public protocol GrammarChecker: Sendable {
