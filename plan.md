@@ -1,5 +1,9 @@
 # SuperFlow
 
+## Active meeting and streaming quality work — 2026-12-01
+
+See [implementation plan and verification status](docs/architecture/meeting-stream-quality-2027.md). Quality-first insertion supersedes the old short-budget raw paste policy. Native validation is required before promotion.
+
 ## Follow-up quality and voice actions — 2026-11-25
 
 - P0: ensure formatting runs on the actual insertion path, including raw fallback and segment seams; preserve explicit line breaks and technical literals. Test numbered and bullet instructions with two or more items.

@@ -24,3 +24,9 @@ Nemotron stable raw ASR → immutable source / span IDs → token-budgeted S1-mi
 - September 2026 Nemotron-3-Diarization: https://huggingface.co/nvidia/Nemotron-3-Diarization — streaming speaker cache; native C++ option. Evaluate against current diarizer rather than blindly adding model weights.
 - Integration: https://huggingface.co/nvidia/Nemotron-3-Diarization/blob/main/ASR_INTEGRATION_GUIDE.md — overlap-aware speaker streams; regular single-speaker ASR is not sufficient for overlapping voices.
 - 2027 is future; architecture is forward-looking, not based on fabricated 2027 releases.
+
+## Implementation status — December 1, 2026
+
+- Implemented in PR #22: landing meeting waveform port, raw-first S1, output reservation, single production chunk owner, shared XPC preparation, bounded inference concurrency, quality-first insertion, stable-prefix reuse with word timings, spoken ordered-list restoration, Markdown-safe normalization, bounded active meeting cleanup tasks, journal retention, and explicit evidence-linked notes and Ask.
+- Regression tests added for raw input, chunk ownership, formatting, evidence budgets and citations. Native macOS compile, actual GGUF inference, screenshots, long-session performance and failure-rate measurements have not been verified in the editing environment.
+- Remaining: durable per-lane recovery cursors and crash-injection proof, bounded total meeting backlog (not just active work), persistent incremental notes, overlap-aware diarization evaluation, idle memory profiling and real-corpus accuracy. Citation identifier validation does not prove semantic entailment. No zero-failure claim.
