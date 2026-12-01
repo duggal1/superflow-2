@@ -85,7 +85,8 @@ extension CleanupService {
                                latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                                generationMs: result.generationMs, failure: String(describing: CleanGuard.Failure.quoteChanged))
             }
-            let laidOut = ParagraphBoundaries.restore(from: modelInput, in: repairedText)
+            let numbered = SpokenEnumerationShaper.restoreOrderedIntent(source: modelInput, output: repairedText)
+            let laidOut = ParagraphBoundaries.restore(from: modelInput, in: numbered)
             return Attempt(text: laidOut, tokensIn: result.tokensIn, tokensOut: result.tokensOut,
                            latencyMs: Self.millis(from: start), prefillMs: result.prefillMs,
                            generationMs: result.generationMs)

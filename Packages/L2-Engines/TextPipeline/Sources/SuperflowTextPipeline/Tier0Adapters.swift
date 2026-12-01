@@ -43,7 +43,21 @@ struct NormalizeAdapter: SuperflowPorts.TextStage {
     func apply(_ draft: TranscriptDraft, context: TextContext) async -> TranscriptDraft {
         guard !draft.shortCircuit else { return draft }
         var output = draft
-        output.text = Normalizer.normalize(draft.text)
+        // Preserve fenced source code and Markdown indentation. Normalization is
+        // applied to prose lines, never across a structural newline.
+        var fence: String?
+        output.text = draft.text.components(separatedBy: "\n").map { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let delimiter = String(trimmed.prefix(3))
+                if fence == delimiter { fence = nil }
+                else if fence == nil { fence = delimiter }
+                return line
+            }
+            if fence != nil || trimmed.isEmpty || line.contains("`") { return line }
+            let indent = String(line.prefix { $0 == " " || $0 == "\t" })
+            return indent + Normalizer.normalize(trimmed)
+        }.joined(separator: "\n")
         return output
     }
 }
