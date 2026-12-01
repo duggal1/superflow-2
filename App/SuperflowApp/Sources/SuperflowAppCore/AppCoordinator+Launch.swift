@@ -8,14 +8,17 @@ import SuperflowKernel
 @MainActor
 extension AppCoordinator {
     func startModelPreparation(environment: AppEnvironment, log: Logger) {
-        // S1-mini loads lazily on first use (LlamaCleaner.clean calls prepare()
-        // when cold); an eager launch load parks a second GPU model on the
-        // machine and starves streaming ASR. Only ASR prewarms here.
-        Task(priority: .utility) {
+        // Keep the UI responsive, then warm ASR and one resident S1 context
+        // sequentially. Avoid simultaneous Metal compilation on 8 GB machines.
+        Task(priority: .utility) { [weak self] in
             let started = DispatchTime.now().uptimeNanoseconds
             let asr = await environment.sessionEngine.prewarm()
+            guard let self, !Task.isCancelled else { return }
+            let cleanup = self.settings.cleanupEnabled
+                ? await environment.prepareInstalledCleanupModel(compute: self.settings.cleanupCompute)
+                : false
             let elapsed = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-            log.info("Model preparation: \(elapsed) ms; ASR ready: \(asr); cleanup deferred (lazy)")
+            log.info("Model preparation: \(elapsed) ms; ASR ready: \(asr); S1 ready: \(cleanup)")
         }
     }
 

@@ -216,7 +216,8 @@ public final class AppEnvironment {
     }
 
     public func makeRecoveryEngine(settings: AppSettings) async -> RecoveryEngine {
-        let pipeline = await makePipeline(settings: settings)
+        // Recovery is local-only, even if the optional live dictation provider is remote.
+        let pipeline = await makePipeline(settings: settings, forDictation: false)
         let project = self.project
         let cleaner: RecoveryCleaner = { text in
             let result = await pipeline.run(text, context: TextContext(settings: settings,

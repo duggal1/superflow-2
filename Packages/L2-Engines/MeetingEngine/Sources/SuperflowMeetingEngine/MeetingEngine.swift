@@ -89,6 +89,18 @@ public actor MeetingEngine {
         return liveDocument(record: record)
     }
 
+    /// Read the complete durable transcript on an explicit intelligence request.
+    /// The ordinary live UI continues to use only its bounded resident window.
+    public func evidenceDocument() async throws -> MeetingDocument? {
+        guard state.isActive else { return lastDocument }
+        guard let record else { return nil }
+        let segments = try await repository.segments(session: record.id)
+        let speakers = try await repository.speakers(session: record.id)
+        guard self.record?.id == record.id else { return nil }
+        return MeetingDocumentProjection.make(record: record, segments: segments,
+            speakers: speakers, notices: notices, durationMs: lastEndMs)
+    }
+
     /// Settings and pipeline changes apply to the next committed segment. An
     /// active meeting keeps recording while the new stages take effect.
     public func update(pipeline: TextPipeline, settings: AppSettings) {
