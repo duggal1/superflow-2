@@ -56,9 +56,10 @@ extension SessionEngine {
         cumulativeTokenCount += estimatedTokens
         let interactive = raw.endMs <= 30_000 && cumulativeTokenCount <= 600
         let revision = pipelineRevision
-        let prepared = streamingCleanupEnabled && raw.words.isEmpty
+        // A byte-for-byte stable prefix remains valid when ASR later attaches
+        // timing metadata. Filter timings for the remaining tail in resolve().
+        let prepared = streamingCleanupEnabled
             ? await liveCleanup.take(raw.text, revision: revision) : nil
-        if streamingCleanupEnabled && !raw.words.isEmpty { await liveCleanup.reset() }
         var precomputed: PipelineResult?
         if prepared == nil, speculativeCleanupEnabled && index == 0 && interactive && raw.words.isEmpty {
             precomputed = await speculative.take(.init(session: session, revision: revision, text: raw.text))

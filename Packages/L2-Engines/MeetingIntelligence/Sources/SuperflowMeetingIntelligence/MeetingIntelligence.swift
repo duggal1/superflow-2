@@ -126,6 +126,9 @@ public final class MeetingIntelligence: ObservableObject {
     public func cancel() {
         invalidate()
         answer = ""
+        last = nil
+        lastTask = nil
+        lastNotes = nil
         phase = .idle
     }
 
