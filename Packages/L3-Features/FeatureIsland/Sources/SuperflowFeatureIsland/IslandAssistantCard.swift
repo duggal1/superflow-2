@@ -1,11 +1,11 @@
+import Foundation
 import SuperflowDesignSystem
 import SuperflowIcons
 import SuperflowUIComponents
 import SwiftUI
 
 /// The assistant card: a streamed answer about the latest transcript.
-/// Titles and actions speak state; the answer tile truncates with a fade and
-/// stays selectable, the full text living in History.
+/// Titles and actions speak state; the answer tile scrolls without losing text.
 struct AssistantCard: View {
     let model: IslandModel
 
@@ -42,15 +42,17 @@ struct AssistantCard: View {
                     IslandWait()
                         .islandReveal(0)
                 case .streaming, .done, .truncated:
-                    Text(model.assistantAnswer)
-                        .appType(.reading)
-                        .lineSpacing(6)
-                        .foregroundStyle(Tok.text)
-                        .lineLimit(5)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52,
-                               alignment: .topLeading)
-                        .modifier(AssistantFade(active: model.assistantAnswer.count > 120))
+                    ScrollView {
+                        Text((try? AttributedString(markdown: model.assistantAnswer,
+                            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                            ?? AttributedString(model.assistantAnswer))
+                            .appType(.reading)
+                            .lineSpacing(6)
+                            .foregroundStyle(Tok.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(height: 52)
                         .padding(12)
                         .textSelection(.enabled)
                         .background(Tok.well,
@@ -116,14 +118,3 @@ struct AssistantCard: View {
     }
 }
 
-private struct AssistantFade: ViewModifier {
-    let active: Bool
-
-    func body(content: Content) -> some View {
-        if active {
-            content.modifier(EdgeFadeBottom(length: 20))
-        } else {
-            content
-        }
-    }
-}
