@@ -544,7 +544,8 @@ All stages take a draft with ordered words, protected spans, timestamps and cont
 
 - Total finalized dictation words, estimated time saved `max(0, words / typingWPM - speakingTime)` with unit conversion, configurable default typing rate 40 WPM.
 - Speaking speed uses VAD-detected speech duration, not wall time. Daily streak uses stored local day to survive timezone/DST changes.
-- 53×7 contribution calendar over last year with five intensities; query preaggregated `daily_stats`, not transcript rows.
+- Show the last 45 days as small squares in the original month-and-week calendar layout, with five intensities. Keep historical totals and show hourly activity as an eight-row pixel chart.
+- Show playback directly on recent rows with a saved recording and in History for the selected session. Missing files are called out without hiding the transcript.
 - Meetings excluded from personal dictation statistics by default.
 
 ### History

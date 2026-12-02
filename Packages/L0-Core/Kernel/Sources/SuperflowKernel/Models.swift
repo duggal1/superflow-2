@@ -183,8 +183,7 @@ public struct SessionRecord: Sendable, Codable, Hashable, Identifiable {
     }
 }
 
-/// Where archived dictation audio lives. Path math only: the file itself is
-/// written and read by an adapter, never by a feature.
+/// The standard location for recordings in the default application support directory.
 public enum AudioArchiveLocation {
     public static func directory(fileManager: FileManager = .default) -> URL {
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -194,6 +193,11 @@ public enum AudioArchiveLocation {
 
     public static func url(for session: SessionID, fileManager: FileManager = .default) -> URL {
         directory(fileManager: fileManager).appendingPathComponent("\(session.value).m4a")
+    }
+
+    public static func existingURL(for session: SessionID) async -> URL? {
+        let location = url(for: session)
+        return FileManager.default.fileExists(atPath: location.path) ? location : nil
     }
 }
 

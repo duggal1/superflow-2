@@ -9,3 +9,5 @@ The app builds the text pipeline with `CleanupService` and `LlamaCleaner`. In pr
 Production uses a single owner for S1 chunk planning, with a 550-token target and a conservative 590-token input ceiling to reserve room for up to 800 output tokens. Raw ASR precedes model cleanup, with normalization, ordered-list restoration and dictionary processing afterward. An 8 GB machine admits one concurrent S1 inference. The XPC runtime shares preparation and reconnects without automatically replaying failed inference.
 
 Meeting cleanup limits active work, retains incomplete journals, and exposes evidence-backed notes and questions on demand. Cloud meeting intelligence requires the user's inclusion toggle; recovery stays local. Full crash-injection, streaming memory and native performance validation remain open.
+
+Dashboard and History resolve saved audio through the same archive as the recorder. The launch sweep reconciles missing audio metadata in a single SQLite transaction and publishes one refresh. Dashboard totals and the calendar are published before the independent usage and transcript queries.

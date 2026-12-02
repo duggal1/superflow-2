@@ -52,8 +52,6 @@ struct PlayerBar: View {
         .onDisappear { if model.playingID == entry.id { model.stopPlayback() } }
     }
 
-    /// The hover preload usually has the clip in memory already, so this is:
-    /// load, play. No spinner.
     private func start() async {
         focused = true
         guard let url = entry.audio else { failed = true; return }

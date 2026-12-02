@@ -15,23 +15,17 @@ public struct DashboardView: View {
         Page(title: model.greeting, subtitle: model.subtitle) {
             if let error = model.error {
                 NoticeBanner(error, tone: .rose)
-                    .revealOnce(0, seen: model.hasAppeared)
             }
 
             if model.isLoading && model.activity.isEmpty {
                 Text("Reading your library…")
                     .appType(.body)
                     .foregroundStyle(Tok.text2)
-                    .revealOnce(0, seen: model.hasAppeared)
             } else {
                 ledger
-                    .revealOnce(0, seen: model.hasAppeared)
                 graph
-                    .revealOnce(1, seen: model.hasAppeared)
                 RecentTranscripts(model: model.recent, openHistory: openHistory)
-                    .revealOnce(2, seen: model.hasAppeared)
                 lowerHalf
-                    .revealOnce(3, seen: model.hasAppeared)
             }
         }
         .task { await model.load() }
@@ -57,14 +51,10 @@ public struct DashboardView: View {
         }
     }
 
-    /// The title and the canvas are one component: `ActivityYear` already draws
-    /// "Last 12 months" and its readout line, so the page adds no second header.
     private var graph: some View {
-        ActivityYear(days: model.activity, animatesIn: !model.hasAppeared, dayLimit: 45)
+        ActivityYear(days: model.activity, animatesIn: false, dayLimit: 45)
     }
 
-    /// Both cards take the taller one's height, which comes from their content: no
-    /// fixed row height, and no dead third of either card.
     private var usageCard: some View {
         UsageCard(usage: model.usage,
                   range: $model.usageRange, isExample: false,
@@ -84,15 +74,4 @@ public struct DashboardView: View {
         }
     }
 
-}
-
-private extension View {
-    @ViewBuilder
-    func revealOnce(_ index: Int, seen: Bool) -> some View {
-        if seen {
-            self
-        } else {
-            reveal(index)
-        }
-    }
 }

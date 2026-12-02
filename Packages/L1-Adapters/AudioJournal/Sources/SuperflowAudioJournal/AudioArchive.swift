@@ -144,6 +144,15 @@ public actor AudioArchiveAdapter: AudioArchiveStore {
         }
     }
 
+    public func existingURL(for session: SessionID) -> URL? {
+        let location = url(for: session)
+        return FileManager.default.fileExists(atPath: location.path) ? location : nil
+    }
+
+    public func missingSessions(_ sessions: [SessionID]) -> [SessionID] {
+        sessions.filter { existingURL(for: $0) == nil }
+    }
+
     private func url(for session: SessionID) -> URL {
         directory.appendingPathComponent("\(session.value).m4a")
     }

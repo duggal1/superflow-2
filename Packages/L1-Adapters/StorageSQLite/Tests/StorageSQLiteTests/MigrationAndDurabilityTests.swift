@@ -1,5 +1,7 @@
 import Foundation
+import Synchronization
 import SuperflowKernel
+import SuperflowPorts
 import XCTest
 @testable import SuperflowStorageSQLite
 
@@ -379,6 +381,36 @@ final class MigrationAndDurabilityTests: XCTestCase {
         XCTAssertNil(cleared?.audioPeaks)
         let remaining = try await store.sessionsWithAudio()
         XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testBatchAudioClearKeepsOtherRecordingsAndCanBeRetried() async throws {
+        let store = try SQLiteStore(path: databaseURL().path)
+        let ids = ["expired-a", "expired-b", "kept"].map { SessionID($0) }
+        for id in ids {
+            try await store.createSession(SessionRecord(id: id, kind: .dictation,
+                                                        modelProfile: ModelProfile.default.id))
+            try await store.setAudio(session: id, duration: 1, peaks: Data([64]))
+        }
+
+        let notifications = Mutex(0)
+        let observer = NotificationCenter.default.addObserver(forName: .superflowTranscriptsChanged,
+                                                               object: nil, queue: nil) { _ in
+            notifications.withLock { $0 += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let missing = Array(ids.prefix(2)) + [SessionID("unknown"), ids[0]]
+        try await store.clearAudio(sessions: missing)
+        try await store.clearAudio(sessions: missing)
+        let remaining = try await store.sessionsWithAudio()
+
+        XCTAssertEqual(remaining, [ids[2]])
+        XCTAssertEqual(notifications.withLock { $0 }, 1)
+        for id in ids.prefix(2) {
+            let transcript = try await store.session(id)
+            XCTAssertNotNil(transcript)
+            XCTAssertNil(transcript?.audioDuration)
+            XCTAssertNil(transcript?.audioPeaks)
+        }
     }
 
     func testDataSurvivesRelaunch() async throws {

@@ -47,9 +47,10 @@ public final class DashboardViewModel: ObservableObject {
     private var loadChain: Task<Void, Never>?
 
     public init(repository: any TranscriptRepository, settings: AppSettings = .default,
-                calendar: Calendar = .current, now: @escaping () -> Date = { Date() }) {
+                calendar: Calendar = .current, now: @escaping () -> Date = { Date() },
+                audioLookup: @escaping RecentDictationViewModel.AudioLookup = AudioArchiveLocation.existingURL(for:)) {
         self.repository = repository
-        self.recent = RecentDictationViewModel(repository: repository)
+        self.recent = RecentDictationViewModel(repository: repository, audioLookup: audioLookup)
         self.settings = settings
         self.calendar = calendar
         self.now = now
@@ -86,8 +87,6 @@ public final class DashboardViewModel: ObservableObject {
         isLoading = true
         error = nil
         defer { isLoading = false }
-        await recent.load(settings: settings)
-        await loadUsage()
         do {
             let daily = try await DashboardDictationStats.load(repository: repository,
                                                                calendar: calendar, now: now())
@@ -109,19 +108,24 @@ public final class DashboardViewModel: ObservableObject {
             activity = zip(dates, zip(words, levels)).map { d, wl in
                 ActivityDay(date: d, words: wl.0, level: wl.1)
             }
-            insights = await DashboardInsightsLoader.load(repository: repository,
-                                                          now: now(),
-                                                          calendar: calendar)
         } catch {
             self.error = "Could not load your stats. \(error.localizedDescription)"
         }
+        async let recentLoad: Void = recent.load(settings: settings)
+        async let usageLoad: Void = loadUsage()
+        insights = await DashboardInsightsLoader.load(repository: repository, now: now(), calendar: calendar)
+        _ = await (recentLoad, usageLoad)
     }
 
     public func loadUsage() async {
         guard !settings.noTranscriptStorage else { usage = []; return }
+        let range = usageRange
         do {
-            usage = try await DashboardUsageLoader.load(repository: repository, range: usageRange, now: now(), calendar: calendar)
+            let result = try await DashboardUsageLoader.load(repository: repository, range: range, now: now(), calendar: calendar)
+            guard usageRange == range, !settings.noTranscriptStorage else { return }
+            usage = result
         } catch {
+            guard usageRange == range, !settings.noTranscriptStorage else { return }
             usage = []
             self.error = "Could not load app usage."
         }

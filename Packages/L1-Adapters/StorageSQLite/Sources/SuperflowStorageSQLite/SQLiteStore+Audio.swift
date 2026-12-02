@@ -14,11 +14,27 @@ extension SQLiteStore {
     }
 
     public func clearAudio(session: SessionID) async throws {
-        let statement = try db.prepare(
-            "UPDATE sessions SET audio_duration = NULL, audio_peaks = NULL WHERE id = ?")
-        try statement.bind([.text(session.value)])
-        try statement.step()
-        NotificationCenter.default.post(name: .superflowTranscriptsChanged, object: nil)
+        try clearAudio(sessions: [session])
+    }
+
+    public func clearAudio(sessions: [SessionID]) throws {
+        guard !sessions.isEmpty else { return }
+        let changed = try db.transaction {
+            let statement = try db.prepare("""
+                UPDATE sessions SET audio_duration = NULL, audio_peaks = NULL
+                WHERE id = ? AND (audio_duration IS NOT NULL OR audio_peaks IS NOT NULL)
+                """)
+            var changed = false
+            for session in sessions {
+                try statement.bind([.text(session.value)])
+                try statement.step()
+                if db.changes > 0 { changed = true }
+            }
+            return changed
+        }
+        if changed {
+            NotificationCenter.default.post(name: .superflowTranscriptsChanged, object: nil)
+        }
     }
 
     public func sessionsWithAudio() async throws -> [SessionID] {

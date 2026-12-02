@@ -57,7 +57,6 @@ public struct ActivityYear: View {
     public var animatesIn = true
 
     private let dayLimit: Int?
-    private let rowCount: Int
     private let blocks: [ActivityBlock]
     private let today: Date?
     private let firstActive: Date?
@@ -79,44 +78,36 @@ public struct ActivityYear: View {
         self.days = visible
         self.animatesIn = animatesIn
         self.dayLimit = dayLimit
-        self.rowCount = dayLimit == nil ? 7 : 3
-        if dayLimit != nil, let first = visible.first {
-            // Chronological, 15 days per row at the requested 45-day range.
-            let columns = max(1, (visible.count + 2) / 3)
-            self.blocks = [ActivityBlock(month: first.date, cols: columns,
-                cells: visible.enumerated().map { index, day in
-                    ActivityBlock.Cell(col: index % columns, row: index / columns, day: day)
-                })]
-        } else {
-            self.blocks = ActivityBlock.make(visible)
-        }
+        self.blocks = ActivityBlock.make(visible)
         self.today = visible.last?.date
         self.firstActive = ordered.first { $0.words > 0 }?.date
         self.total = visible.reduce(0) { $0 + $1.words }
     }
 
     private struct Metrics {
-        let cell: CGFloat, pitch: CGFloat, height: CGFloat
+        let cell: CGFloat, pitch: CGFloat, height: CGFloat, chartWidth: CGFloat
         let originX: [CGFloat]
-        init(width: CGFloat, blocks: [ActivityBlock], scale: CGFloat, rows: Int) {
+        init(width: CGFloat, blocks: [ActivityBlock], scale: CGFloat, fixedCell: CGFloat?) {
             let cols = max(blocks.reduce(0) { $0 + $1.cols }, 1)
             let inner = blocks.reduce(0) { $0 + $1.cols - 1 }
             let free = width - CGFloat(inner) * ActivityYear.gap - CGFloat(max(blocks.count - 1, 0)) * ActivityYear.monthGap
-            cell = max(floor((free / CGFloat(cols)) * scale) / scale, 1)
+            cell = fixedCell ?? max(1, floor((free / CGFloat(cols)) * scale) / scale)
             pitch = cell + ActivityYear.gap
-            height = CGFloat(rows) * cell + CGFloat(rows - 1) * ActivityYear.gap
+            height = CGFloat(ActivityYear.rows) * cell + CGFloat(ActivityYear.rows - 1) * ActivityYear.gap
             var x: CGFloat = 0
             var xs: [CGFloat] = []
             for b in blocks {
                 xs.append(x)
-                x += CGFloat(b.cols) * cell + CGFloat(b.cols - 1) * ActivityYear.gap + ActivityYear.monthGap
+                let blockWidth = CGFloat(b.cols) * pitch - ActivityYear.gap
+                x += max(blockWidth, fixedCell == nil ? 0 : 24) + ActivityYear.monthGap
             }
             originX = xs
+            chartWidth = max(1, x - ActivityYear.monthGap)
         }
     }
 
     public var body: some View {
-        let m = Metrics(width: width, blocks: blocks, scale: scale, rows: rowCount)
+        let m = Metrics(width: width, blocks: blocks, scale: scale, fixedCell: dayLimit == nil ? nil : 8)
         VStack(alignment: .leading, spacing: 12) {
             header
             VStack(alignment: .leading, spacing: 8) {
@@ -124,14 +115,16 @@ public struct ActivityYear: View {
                     .frame(height: m.height)
                     .onContinuousHover { phase in
                         switch phase {
-                        case .active(let p): hovered = day(at: p, m)
+                        case .active(let p):
+                            let day = day(at: p, m)
+                            if day != hovered { hovered = day }
                         case .ended: hovered = nil
                         }
                     }
-                if dayLimit == nil { monthLabels(m) } else { rangeLabels }
+                monthLabels(m)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .opacity(width > 0 ? 1 : 0)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if dayLimit == nil { width = $0 } }
+            .opacity(dayLimit != nil || width > 0 ? 1 : 0)
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.15), value: hovered)
         .accessibilityElement(children: .ignore)
@@ -167,15 +160,6 @@ public struct ActivityYear: View {
         }
     }
 
-    private var rangeLabels: some View {
-        HStack {
-            if let first = days.first { Text(first.date, format: .dateTime.month(.abbreviated).day()) }
-            Spacer()
-            Text("Today")
-        }
-        .font(AppType.caption.font).foregroundStyle(Tok.text2)
-    }
-
     private func snap(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
 
     private func draw(_ ctx: inout GraphicsContext, _ m: Metrics) {
@@ -183,7 +167,7 @@ public struct ActivityYear: View {
             for c in b.cells {
                 let x = m.originX[bi] + CGFloat(c.col) * m.pitch
                 let y = CGFloat(c.row) * m.pitch
-                let order = max(0, min(1, 1 - (x + m.cell / 2) / max(width, 1)))
+                let order = max(0, min(1, 1 - (x + m.cell / 2) / m.chartWidth))
                 guard order <= reveal else { continue }
 
                 let rect = CGRect(x: x, y: y, width: m.cell, height: m.cell)
@@ -220,7 +204,7 @@ public struct ActivityYear: View {
     private func monthLabels(_ m: Metrics) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, b in
-                if b.cols >= 3 {
+                if b.cols >= 3 || dayLimit != nil {
                     Text(b.month, format: .dateTime.month(.abbreviated))
                         .font(AppType.caption.font).foregroundStyle(Tok.text2)
                         .fixedSize()

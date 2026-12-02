@@ -76,13 +76,7 @@ private struct TranscriptRow: View {
         .padding(.horizontal, Space.sm)
         .background(expanded || playing || hover ? Tok.control : .clear,
                     in: .rect(cornerRadius: Radius.nested, style: .continuous))
-        .onHover { inside in
-            hover = inside
-            if inside, let url = entry.audio {
-                RowClipLoader.preload(url)
-                model.audio.prewarm()                                   // zero-lag Play
-            }
-        }
+        .onHover { hover = $0 }
         .animation(hover ? Motion.hoverIn : Motion.hoverOut, value: hover)
         .animation(.smooth(duration: 0.30), value: playing)
         .animation(.smooth(duration: 0.30), value: expanded)
@@ -119,28 +113,29 @@ private struct TranscriptRow: View {
     @ViewBuilder private var actions: some View {
         if entry.retrying {
             Color.clear.frame(width: 28, height: 28)
-        } else if failed {
-            HStack(spacing: Space.sm) {
-                Badge(entry.record.status == .cancelled ? "Cancelled" : "Failed")
-                AppButton("Retry transcript", glyph: nil, kind: .secondary, height: 24) { model.retry(entry) }
-                    .disabled(entry.audio == nil || !model.canRetry)
-                ActionMenu(items: menu, isOpen: $menuOpen).focused($focused)
-            }
-            .padding(.trailing, -8)
         } else {
             HStack(spacing: 0) {
                 if entry.audio != nil {
-                    RowIconButton(glyph: .play, label: "Play audio") { model.play(entry) }
+                    RowIconButton(glyph: .play, label: "Play recording") { model.play(entry) }
                         .focused($focused)
                 }
-                RowCopyButton { model.copy(entry.cleaned) }
-                    .focused($focused)
-                ActionMenu(items: menu, isOpen: $menuOpen).focused($focused)
+                if failed {
+                    Badge(entry.record.status == .cancelled ? "Cancelled" : "Failed")
+                    AppButton("Retry transcript", glyph: nil, kind: .secondary, height: 24) { model.retry(entry) }
+                        .disabled(entry.audio == nil || !model.canRetry)
+                        .padding(.leading, Space.xs)
+                    ActionMenu(items: menu, isOpen: $menuOpen).focused($focused)
+                } else {
+                    HStack(spacing: 0) {
+                        RowCopyButton { model.copy(entry.cleaned) }.focused($focused)
+                        ActionMenu(items: menu, isOpen: $menuOpen).focused($focused)
+                    }
+                    .opacity(revealed ? 1 : 0)
+                    .allowsHitTesting(revealed)
+                    .animation(revealed ? Motion.hoverIn : Motion.hoverOut, value: revealed)
+                }
             }
-            .padding(.trailing, -8)                                     // glyph edge, not the 32 pt target
-            .opacity(revealed ? 1 : 0)
-            .allowsHitTesting(revealed)
-            .animation(revealed ? Motion.hoverIn : Motion.hoverOut, value: revealed)
+            .padding(.trailing, -8)
         }
     }
 
@@ -157,7 +152,10 @@ private struct TranscriptRow: View {
     }
 
     private var detail: some View {
-        DiffTranscript(raw: entry.raw, cleaned: entry.cleaned, rawHighlightsOnly: true)
+        VStack(alignment: .leading, spacing: Space.sm) {
+            if entry.audio == nil { RecordingUnavailable() }
+            DiffTranscript(raw: entry.raw, cleaned: entry.cleaned, rawHighlightsOnly: true)
+        }
         .padding(.leading, 28)
         .padding(.top, 8)
         .padding(.bottom, 20)

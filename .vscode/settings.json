@@ -1,3 +1,25 @@
 {
-    "git.ignoreLimitWarning": true
+    "git.ignoreLimitWarning": true,
+    "files.watcherExclude": {
+        "**/.build/**": true,
+        "**/.build-stub/**": true,
+        "**/.models/**": true,
+        "**/.proof/**": true,
+        "**/ThirdParty/**": true,
+        "**/dist/**": true,
+        "**/target/**": true,
+        "**/DerivedData/**": true,
+        "**/fixtures/audio/**": true
+    },
+    "search.exclude": {
+        "**/.build/**": true,
+        "**/.build-stub/**": true,
+        "**/.models/**": true,
+        "**/.proof/**": true,
+        "**/ThirdParty/**": true,
+        "**/dist/**": true,
+        "**/target/**": true,
+        "**/DerivedData/**": true,
+        "**/fixtures/audio/**": true
+    }
 }

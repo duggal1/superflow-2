@@ -18,6 +18,7 @@ public struct RecentDictationEntry: Identifiable, Equatable, Sendable {
 
 @MainActor
 public final class RecentDictationViewModel: ObservableObject {
+    public typealias AudioLookup = @Sendable (SessionID) async -> URL?
     public typealias Retry = @Sendable (URL) async throws -> (raw: String, cleaned: String)
     @Published public private(set) var entries: [RecentDictationEntry] = []
     @Published public var expandedID: SessionID?
@@ -33,9 +34,13 @@ public final class RecentDictationViewModel: ObservableObject {
     private var hidden = Set<SessionID>()
     private var settings = AppSettings.default
 
-    public init(repository: any TranscriptRepository, retry: Retry? = nil) {
+    private let audioLookup: AudioLookup
+
+    public init(repository: any TranscriptRepository, retry: Retry? = nil,
+                audioLookup: @escaping AudioLookup = AudioArchiveLocation.existingURL(for:)) {
         self.repository = repository
         retryHandler = retry
+        self.audioLookup = audioLookup
     }
 
     public var canRetry: Bool { retryHandler != nil }
@@ -58,15 +63,15 @@ public final class RecentDictationViewModel: ObservableObject {
                 && (record.wordCount > 0 || record.status != .complete) {
                 guard loaded.count < 5 else { break }
                 let segments = try await repository.segments(session: record.id).sorted { $0.index < $1.index }
-                let url = AudioArchiveLocation.url(for: record.id)
+                let url = await audioLookup(record.id)
                 loaded.append(RecentDictationEntry(record: record,
                     raw: segments.map(\.rawText).joined(separator: "\n"),
                     cleaned: segments.map(\.bestText).joined(separator: "\n"),
-                    audio: settings.keepAudio && FileManager.default.fileExists(atPath: url.path) ? url : nil,
+                    audio: url,
                     retrying: retryTasks[record.id] != nil))
             }
             entries = loaded
-            if let playingID, !entries.contains(where: { $0.id == playingID }) { stopPlayback() }
+            if let playingID, !entries.contains(where: { $0.id == playingID && $0.audio != nil }) { stopPlayback() }
         } catch { self.error = "Could not load recent dictation." }
     }
 

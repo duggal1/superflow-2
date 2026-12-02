@@ -71,6 +71,28 @@ final class HistoryViewModelTests: XCTestCase {
         XCTAssertEqual(model.fullText, "newer transcript")
     }
 
+    func testPreviewFollowsSelectedSessionAndClearsAfterRetention() async throws {
+        try await makeSession(id: "without-audio", startedAt: Date(timeIntervalSince1970: 100))
+        try await makeSession(id: "with-audio", startedAt: Date(timeIntervalSince1970: 200))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([0]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let model = HistoryViewModel(repository: repository, inserter: inserter, audioLookup: { id in
+            id.value == "with-audio" && FileManager.default.fileExists(atPath: url.path) ? url : nil
+        })
+
+        await model.load()
+        XCTAssertEqual(model.selectedAudio, url)
+        await model.select(SessionID("without-audio"))
+        XCTAssertNil(model.selectedAudio)
+        await model.select(SessionID("with-audio"))
+        XCTAssertEqual(model.selectedAudio, url)
+        try FileManager.default.removeItem(at: url)
+        await model.load()
+        XCTAssertNil(model.selectedAudio)
+        XCTAssertFalse(model.fullText.isEmpty)
+    }
+
     func testFilterReloadsByKind() async throws {
         try await makeSession(id: "dictation", startedAt: Date(timeIntervalSince1970: 100))
         try await makeSession(id: "meeting", kind: .meeting,

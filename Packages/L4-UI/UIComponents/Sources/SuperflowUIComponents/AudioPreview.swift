@@ -6,6 +6,16 @@ import SuperflowDesignSystem
 import SuperflowIcons
 import SwiftUI
 
+public struct RecordingUnavailable: View {
+    public init() {}
+
+    public var body: some View {
+        Text("No saved recording")
+            .appType(.caption)
+            .foregroundStyle(Tok.text2)
+    }
+}
+
 /// The clip the recognizer heard, as a picture, with a tape head instead of a
 /// progress bar. Space plays and pauses, the arrows step a second, once the card
 /// has focus.

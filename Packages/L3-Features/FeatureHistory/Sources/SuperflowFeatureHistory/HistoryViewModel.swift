@@ -37,11 +37,13 @@ public final class HistoryViewModel: ObservableObject {
     @Published public var filter: HistoryFilter = .all
     @Published public var showRaw = false
     @Published public private(set) var selectedID: SessionID?
+    @Published public private(set) var selectedAudio: URL?
 
     public let toast: ToastCenter
     private let repository: any TranscriptRepository
     private let inserter: any TextInserter
     private let pageSize: Int
+    private let audioLookup: @Sendable (SessionID) async -> URL?
     private let onDeleteAudio: (@Sendable (SessionID) async -> Void)?
     private var offset = 0
     private var deleted: DeletedSession?
@@ -58,11 +60,13 @@ public final class HistoryViewModel: ObservableObject {
 
     public init(repository: any TranscriptRepository, inserter: any TextInserter,
                 toast: ToastCenter = ToastCenter(), pageSize: Int = 40,
+                audioLookup: @escaping @Sendable (SessionID) async -> URL? = AudioArchiveLocation.existingURL(for:),
                 onDeleteAudio: (@Sendable (SessionID) async -> Void)? = nil) {
         self.repository = repository
         self.inserter = inserter
         self.toast = toast
         self.pageSize = max(1, pageSize)
+        self.audioLookup = audioLookup
         self.onDeleteAudio = onDeleteAudio
         changes = NotificationCenter.default.publisher(for: .superflowTranscriptsChanged)
             .receive(on: DispatchQueue.main)
@@ -122,11 +126,14 @@ public final class HistoryViewModel: ObservableObject {
             hasMore = page.count == pageSize
             if let selectedID, !sessions.contains(where: { $0.id == selectedID }) {
                 self.selectedID = nil
+                selectedAudio = nil
                 segments = []
                 speakers = []
             }
             if selectedID == nil, let first = sessions.first {
                 await select(first.id)
+            } else if let selectedID {
+                await refreshAudio(for: selectedID)
             }
         } catch {
             self.error = "Could not load history. \(error.localizedDescription)"
@@ -140,13 +147,29 @@ public final class HistoryViewModel: ObservableObject {
 
     public func select(_ id: SessionID) async {
         selectedID = id
+        selectedAudio = nil
+        segments = []
+        speakers = []
         showRaw = false
+        async let audio = audioLookup(id)
         do {
-            segments = try await repository.segments(session: id)
-            speakers = try await repository.speakers(session: id)
+            let loadedSegments = try await repository.segments(session: id)
+            let loadedSpeakers = try await repository.speakers(session: id)
+            let url = await audio
+            guard selectedID == id else { return }
+            segments = loadedSegments
+            speakers = loadedSpeakers
+            selectedAudio = url
         } catch {
+            guard selectedID == id else { return }
             self.error = "Could not load this session. \(error.localizedDescription)"
         }
+    }
+
+    private func refreshAudio(for id: SessionID) async {
+        let url = await audioLookup(id)
+        guard selectedID == id, selectedAudio != url else { return }
+        selectedAudio = url
     }
 
     public func selectNext() async {
@@ -184,6 +207,7 @@ public final class HistoryViewModel: ObservableObject {
                                                           audioMs: -record.durationMs,
                                                           sessions: -1))
             selectedID = nil
+            selectedAudio = nil
             self.segments = []
             self.speakers = []
             let deletedID = record.id

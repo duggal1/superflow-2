@@ -76,10 +76,14 @@ public final class AppCoordinator: ObservableObject {
     let sessionEventRelay = EngineEventRelay<SessionEvent>()
     let meetingEventRelay = EngineEventRelay<MeetingEvent>()
 
-    public lazy var dashboardModel: DashboardViewModel? = {
+    public lazy var dashboardModel: DashboardViewModel? = makeDashboardModel()
+
+    private func makeDashboardModel() -> DashboardViewModel? {
         guard let environment else { return nil }
-        return DashboardViewModel(repository: environment.transcripts, settings: settings)
-    }()
+        let archive = environment.audioArchive
+        return DashboardViewModel(repository: environment.transcripts, settings: settings,
+                                  audioLookup: { await archive.existingURL(for: $0) })
+    }
 
     public lazy var historyModel: HistoryViewModel? = makeHistoryModel()
 
@@ -241,8 +245,6 @@ public final class AppCoordinator: ObservableObject {
         isLoaded = true
         launchLog.info("UI initialization: \((DispatchTime.now().uptimeNanoseconds - launchStarted) / 1_000_000) ms")
 
-        // Start model preparation after publishing the first frame.
-        startModelPreparation(environment: environment, log: launchLog)
         await finishLaunch(environment: environment, launchStarted: launchStarted, log: launchLog)
     }
 
@@ -351,12 +353,8 @@ public final class AppCoordinator: ObservableObject {
         await environment.audioArchive.sweep(olderThanDays: settings.audioRetentionDays)
         guard settings.audioRetentionDays != nil else { return }
         guard let ids = try? await environment.database.sessionsWithAudio() else { return }
-        for id in ids {
-            let url = AudioArchiveLocation.url(for: id)
-            if !FileManager.default.fileExists(atPath: url.path) {
-                try? await environment.database.clearAudio(session: id)
-            }
-        }
+        let missing = await environment.audioArchive.missingSessions(ids)
+        try? await environment.database.clearAudio(sessions: missing)
     }
 
     func purgeExpiredTranscripts(now: Date = Date()) async {

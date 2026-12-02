@@ -168,9 +168,11 @@ public struct HistoryView: View {
                                         appName: AppInfo.name(for: session.frontmostBundleID),
                                         onCopy: { Task { await model.copySelected() } },
                                         onDelete: { Task { await model.deleteSelected() } })
-                    if let audio = audioURL(for: session) {
+                    if let audio = model.selectedAudio {
                         AudioPreview(url: audio)
                             .id(session.id)
+                    } else if session.kind == .dictation, !model.isLoading {
+                        RecordingUnavailable()
                     }
                     // One in-place expansion: the Cleaned/Raw switch lives in
                     // the transcript itself and is keyed to the session, so it
@@ -190,14 +192,6 @@ public struct HistoryView: View {
                        message: "Pick a transcript on the left to read it.",
                        density: .pane)
         }
-    }
-
-    /// The file is the source of truth. Peaks and duration stay in the archive
-    /// for retention; the spectrogram is computed from the audio itself.
-    private func audioURL(for session: SessionRecord) -> URL? {
-        let url = AudioArchiveLocation.url(for: session.id)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return url
     }
 
     private func transcriptText(raw: Bool) -> String {

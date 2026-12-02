@@ -11,6 +11,7 @@ extension AppCoordinator {
         // Keep the UI responsive, then warm ASR and one resident S1 context
         // sequentially. Avoid simultaneous Metal compilation on 8 GB machines.
         Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             let started = DispatchTime.now().uptimeNanoseconds
             let asr = await environment.sessionEngine.prewarm()
             guard let self, !Task.isCancelled else { return }
@@ -41,13 +42,16 @@ extension AppCoordinator {
             guard !pending.isEmpty else {
                 self.menuBarController.setRecoveryReady(true)
                 log.info("Recovery gate opened after \((DispatchTime.now().uptimeNanoseconds - launchStarted) / 1_000_000) ms; nothing to recover")
-                if self.settings.onboardingComplete { _ = await environment.sessionEngine.prewarm() }
+                if self.settings.onboardingComplete { self.startModelPreparation(environment: environment, log: log) }
                 return
             }
             let modelReady = self.settings.onboardingComplete
                 ? await environment.sessionEngine.prewarm() : false
             await self.recoverInterruptedSessions(environment: environment)
             self.menuBarController.setRecoveryReady(true)
+            if self.settings.onboardingComplete, self.settings.cleanupEnabled {
+                _ = await environment.prepareInstalledCleanupModel(compute: self.settings.cleanupCompute)
+            }
             log.info("Recovery gate opened after \((DispatchTime.now().uptimeNanoseconds - launchStarted) / 1_000_000) ms; model ready: \(modelReady)")
         }
 
@@ -63,11 +67,11 @@ extension AppCoordinator {
 
     func performLaunchMaintenance(environment: AppEnvironment) async {
         await environment.transcripts.setNoTranscriptStorage(settings.noTranscriptStorage)
+        await environment.practiceRunner.update(profile: settings.asrProfile)
+        await refreshPipeline()
         await purgeExpiredTranscripts()
         await sweepAudioArchive()
         scheduleRetentionPurge()
-        await environment.practiceRunner.update(profile: settings.asrProfile)
-        await refreshPipeline()
         await islandBridge?.refreshLastTranscript()
     }
 }
