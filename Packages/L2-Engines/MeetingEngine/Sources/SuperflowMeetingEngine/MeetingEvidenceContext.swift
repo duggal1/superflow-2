@@ -42,12 +42,15 @@ public enum MeetingEvidenceContext {
         let all = rows(document)
         let total = all.reduce(0) { $0 + $1.text.count + 1 }
         if total <= limit { return all.map(\.text).joined(separator: "\n") }
-        let terms = Set(question.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            .filter { $0.count > 2 }.map(String.init))
-        let scored = all.enumerated().map { index, row in
-            let words = Set(row.text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
-            return (index: index, score: terms.intersection(words).count)
-        }.sorted { a, b in a.score == b.score ? a.index > b.index : a.score > b.score }
+        let questionParts = question.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        let terms: Set<String> = Set(questionParts.filter { $0.count > 2 }.map { String($0) })
+        var scored: [(index: Int, score: Int)] = []
+        for (index, row) in all.enumerated() {
+            let parts = row.text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            let words: Set<String> = Set(parts.map { String($0) })
+            scored.append((index: index, score: terms.intersection(words).count))
+        }
+        scored.sort { a, b in a.score == b.score ? a.index > b.index : a.score > b.score }
         var used = 0
         var chosen: [Int] = []
         for item in scored {
